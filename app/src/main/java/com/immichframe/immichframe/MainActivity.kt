@@ -65,8 +65,6 @@ class MainActivity : AppCompatActivity() {
     /** Woken by RPC /on during off hours: stays on until /off or the schedule next changes. */
     private var isRemoteOverride = false
     private var lastScheduleActive: Boolean? = null
-    /** When the frame last put itself to sleep, to tell our own re-wake from a user's. */
-    private var lastSelfSleepAt = 0L
     private var isInForeground = false
     /** The frame's settings screen is open (or Android settings opened from it). */
     private var isSettingsOpen = false
@@ -444,6 +442,14 @@ class MainActivity : AppCompatActivity() {
         if (shouldBeActive && isFrameInactive != false) {
             setFrameActive(true)
         } else if (!shouldBeActive) {
+            // First check after starting, with the screen already on: someone turned it on
+            // (the power button, or a restart they caused), so show photos for a while rather
+            // than going dark under their nose. Automatic restarts at night keep the screen off.
+            val power = getSystemService(POWER_SERVICE) as PowerManager
+            if (isFrameInactive == null && !isManualOverride && power.isInteractive) {
+                startPeek()
+                return
+            }
             if (isFrameInactive != true) {
                 setFrameActive(false)
             } else {
@@ -522,7 +528,6 @@ class MainActivity : AppCompatActivity() {
             // Wake the device back up at the next scheduled active time
             scheduleWakeAlarm()
             // Actively turn the screen off and sleep the device (requires device admin)
-            lastSelfSleepAt = android.os.SystemClock.elapsedRealtime()
             lockDeviceIfPossible()
         }
     }
@@ -539,19 +544,20 @@ class MainActivity : AppCompatActivity() {
                 setFrameActive(true)
                 return
             }
-            // Right after the frame put itself to sleep, a screen-on is our own window waking
-            // back up, not a person: go back to sleep instead of starting a peek.
-            if (android.os.SystemClock.elapsedRealtime() - lastSelfSleepAt < SELF_WAKE_GRACE_MS) {
-                Log.i("MainActivity", "Screen came back on right after sleeping; sleeping again")
-                handler.postDelayed({ if (isFrameInactive == true && !isManualOverride) lockDeviceIfPossible() }, 500)
-                return
-            }
-            isManualOverride = true
-            showFrameTemporarily()
-            // Don't rely on the system screen timeout: frames often set it to "never"
-            handler.removeCallbacks(endPeekRunnable)
-            handler.postDelayed(endPeekRunnable, peekDurationMs())
+            startPeek()
         }
+    }
+
+    /** Someone woke the frame outside active hours: show photos for a while, then sleep. */
+    private fun startPeek() {
+        Log.i("MainActivity", "Woken outside active hours: showing photos for a while")
+        isFrameInactive = true
+        isManualOverride = true
+        scheduleWakeAlarm()
+        showFrameTemporarily()
+        // Don't rely on the system screen timeout: frames often set it to "never"
+        handler.removeCallbacks(endPeekRunnable)
+        handler.postDelayed(endPeekRunnable, peekDurationMs())
     }
 
     private fun peekDurationMs(): Long {
@@ -763,6 +769,5 @@ class MainActivity : AppCompatActivity() {
     companion object {
         // Give the Wi-Fi time to connect (after boot) or reconnect (after a blip) first
         private const val NO_CONNECTION_PROMPT_DELAY_MS = 10_000L
-        private const val SELF_WAKE_GRACE_MS = 2_000L
     }
 }

@@ -59,8 +59,12 @@
             android:name=".ActiveScheduleActivity"
             android:exported="false"
             android:theme="@style/MyTheme.NoActionBar" />
+        <!-- Handles its own config changes: waking a frame whose natural orientation is portrait
+             rotates it (the lock screen is portrait), and a recreated activity forgot it had
+             just been woken, so it slept again at once -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTask"
             android:theme="@style/MyTheme.NoActionBar">

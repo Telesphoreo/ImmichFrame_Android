@@ -154,7 +154,14 @@ class PackageReplacedReceiver : BroadcastReceiver() {
             intent.action != Intent.ACTION_BOOT_COMPLETED
         ) return
         Log.i("PackageReplacedReceiver", "Relaunching the frame after ${intent.action}")
-        try {
+        // Outside active hours, relaunch with the screen left off: the frame starts asleep
+        // (a frame that starts with the screen on assumes someone is looking at it)
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val asleep = prefs.getBoolean("activeTimes", false) && !Helpers.isActiveNow(
+            Helpers.parseActiveSchedule(prefs.getString("activeSchedule", null)),
+            java.util.Calendar.getInstance(),
+        )
+        if (!asleep) try {
             val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
             @Suppress("DEPRECATION")
             power.newWakeLock(
