@@ -18,7 +18,7 @@ android {
                 keyAlias = properties["KEY_ALIAS"] as String
                 keyPassword = properties["KEY_PASSWORD"] as String
             } else {
-                println("Warning: signing.properties file not found!")
+                println("signing.properties not found: release builds will be unsigned")
             }
         }
     }
@@ -49,7 +49,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("Release")
+            // Without signing.properties (e.g. CI's build job, which never sees the key) this
+            // produces app-release-unsigned.apk, signed later by a separate job
+            if (rootProject.file("signing.properties").exists()) {
+                signingConfig = signingConfigs.getByName("Release")
+            }
         }
     }
     compileOptions {

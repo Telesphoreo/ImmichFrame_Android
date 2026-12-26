@@ -1,6 +1,12 @@
-# Builds a signed APK on every push to main and publishes it as a GitHub release tagged
+# Builds the APK on every push to main and publishes it as a GitHub release tagged
 # build-<versionCode>. Frames update themselves from the latest release (see AppUpdater.kt),
 # so there's nothing to do by hand: merge to main and frames pick it up within ~6 hours.
+#
+# The signing key can push code to every frame, so it is kept away from third-party code:
+#  - "build" runs the third-party actions (pinned to commit SHAs) with read-only access and
+#    no secrets, and produces an unsigned APK.
+#  - "publish" holds the key and write access, and runs only GitHub's own actions plus
+#    apksigner from the runner's preinstalled Android SDK.
 #
 # Needs these repository secrets (Settings > Secrets and variables > Actions):
 #   SIGNING_KEYSTORE_BASE64  the release keystore, base64-encoded
@@ -14,7 +20,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-apk
@@ -23,25 +29,60 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version_code: ${{ steps.version.outputs.code }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Version
+        id: version
         # Offset past the last hand-set versionCode (52) so CI builds always count as newer
         run: |
-          echo "VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
-          echo "VERSION_NAME=1.1.$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          code=$((100 + GITHUB_RUN_NUMBER))
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=1.1.$code" >> "$GITHUB_ENV"
 
-      - name: Signing key
+      - name: Build (unsigned)
+        run: bash ./gradlew :app:assembleRelease --no-daemon
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-apk
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION_CODE: ${{ needs.build.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-apk
+
+      - name: Sign
         env:
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
@@ -49,24 +90,21 @@ jobs:
           KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::Signing secrets are not set"; exit 1; fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-          {
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore"
-            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "KEY_ALIAS=$KEY_ALIAS"
-            echo "KEY_PASSWORD=$KEY_PASSWORD"
-          } > signing.properties
-
-      - name: Build
-        run: bash ./gradlew :app:assembleRelease --no-daemon
+          KS="$RUNNER_TEMP/release.keystore"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" --key-pass env:KEY_PASSWORD \
+            --out "ImmichFrame-${VERSION_CODE}.apk" app-release-unsigned.apk
+          rm -f "$KS"
+          "$BT/apksigner" verify --print-certs "ImmichFrame-${VERSION_CODE}.apk" | grep SHA-256
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK="ImmichFrame-${VERSION_CODE}.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$APK"
-          gh release create "build-${VERSION_CODE}" "$APK" \
+          gh release create "build-${VERSION_CODE}" "ImmichFrame-${VERSION_CODE}.apk" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "Build ${VERSION_CODE}" \
             --notes "$(git log -1 --pretty=format:'%s%n%n%b' | head -c 4000)" \
             --target "$GITHUB_SHA" \
@@ -77,12 +115,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release list --limit 100 --json tagName,createdAt \
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
             --jq 'sort_by(.createdAt) | reverse | .[10:] | .[].tagName' |
           while read -r tag; do
-            [ -n "$tag" ] && gh release delete "$tag" --cleanup-tag --yes
+            [ -n "$tag" ] && gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
           done
-
-      - name: Clean up signing files
-        if: always()
-        run: rm -f signing.properties "$RUNNER_TEMP/release.keystore"
