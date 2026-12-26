@@ -167,6 +167,17 @@
             android:title="Lock access to these settings?" />
     </PreferenceCategory>
 
+    <PreferenceCategory android:title="Updates">
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="autoUpdate"
+            android:summary="Install new builds from GitHub automatically (checks every 6 hours)"
+            android:title="Automatic Updates" />
+        <Preference
+            android:key="checkUpdates"
+            android:title="Check for Updates" />
+    </PreferenceCategory>
+
     <PreferenceCategory android:title="Interactions">
         <Preference
             android:key="interactions"

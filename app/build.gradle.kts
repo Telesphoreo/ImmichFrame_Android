@@ -33,8 +33,12 @@ android {
         applicationId = "com.immichframe.immichframe"
         minSdk = 23
         targetSdk = 37
-        versionCode = 52
-        versionName = "1.0.52.0"
+        // CI sets VERSION_CODE from its run number, so every build is newer than the last and
+        // the in-app updater can compare releases (tagged build-<versionCode>) by number.
+        versionCode = (System.getenv("VERSION_CODE") ?: "52").toInt()
+        versionName = System.getenv("VERSION_NAME") ?: "1.0.$versionCode"
+        // Where the in-app updater looks for new builds (GitHub "owner/repo")
+        buildConfigField("String", "UPDATE_REPO", "\"Telesphoreo/ImmichFrame_Android\"")
     }
 
     buildTypes {
@@ -55,6 +59,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }

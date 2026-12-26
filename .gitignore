@@ -33,3 +33,6 @@ google-services.json
 *.hprof
 
 signing.properties
+# Signing keys never belong in the repo
+*.keystore
+*.jks

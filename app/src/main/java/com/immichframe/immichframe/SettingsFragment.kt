@@ -11,7 +11,9 @@ import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
 import androidx.preference.EditTextPreference
+import kotlinx.coroutines.launch
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceManager
@@ -149,6 +151,27 @@ class SettingsFragment : PreferenceFragmentCompat() {
         val btnAndroidSettings = findPreference<Preference>("androidSettings")
         btnAndroidSettings?.setOnPreferenceClickListener {
             Helpers.openSystemSettings(requireActivity(), Settings.ACTION_SETTINGS)
+            true
+        }
+
+        val checkUpdates = findPreference<Preference>("checkUpdates")
+        checkUpdates?.summary = "Installed: build ${AppUpdater.currentVersion} (${BuildConfig.VERSION_NAME})"
+        checkUpdates?.setOnPreferenceClickListener { pref ->
+            pref.summary = "Checking…"
+            viewLifecycleOwner.lifecycleScope.launch {
+                val latest = AppUpdater.latestRelease()
+                when {
+                    latest == null -> pref.summary = "Couldn't reach GitHub. Installed: build ${AppUpdater.currentVersion}"
+                    latest.versionCode <= AppUpdater.currentVersion ->
+                        pref.summary = "Up to date (build ${AppUpdater.currentVersion})"
+                    else -> {
+                        pref.summary = "Installing build ${latest.versionCode}… the frame will restart"
+                        if (!AppUpdater.install(requireContext().applicationContext, latest)) {
+                            pref.summary = "Update failed. Installed: build ${AppUpdater.currentVersion}"
+                        }
+                    }
+                }
+            }
             true
         }
 

@@ -136,6 +136,7 @@ class MainActivity : AppCompatActivity() {
             onBrightnessCommand = { brightness -> runOnUiThread { screenBrightnessAction(brightness) } },
         )
         startRpcServer()
+        startUpdateChecks()
 
         registerReceiver(
             screenStateReceiver,
@@ -275,6 +276,19 @@ class MainActivity : AppCompatActivity() {
             webRecovery?.checkNow()
         } else {
             handler.postDelayed(showNoConnectionPrompt, NO_CONNECTION_PROMPT_DELAY_MS)
+        }
+    }
+
+    /** Look for a newer build now and then; see AppUpdater. */
+    private fun startUpdateChecks() {
+        lifecycleScope.launch {
+            // Let the frame settle after starting (and avoid update loops right after one)
+            delay(2 * 60_000L)
+            while (true) {
+                // Not while someone is in settings or another app
+                if (isInForeground) AppUpdater.updateIfAvailable(this@MainActivity)
+                delay(6 * 60 * 60_000L)
+            }
         }
     }
 

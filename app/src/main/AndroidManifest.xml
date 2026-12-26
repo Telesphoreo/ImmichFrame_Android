@@ -10,6 +10,10 @@
          that, SCHEDULE_EXACT_ALARM is granted at install. Without these the wake can be up to
          an hour late. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- Self-updates from this project's GitHub releases (AppUpdater) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Start the frame after a reboot even when it isn't the default Home app -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission
         android:name="android.permission.SCHEDULE_EXACT_ALARM"
         android:maxSdkVersion="32" />
@@ -111,6 +115,18 @@
                 android:resource="@xml/device_admin" />
             <intent-filter>
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".AppUpdater$UpdateStatusReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".PackageReplacedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
 
