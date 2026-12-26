@@ -68,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     /** When the frame last put itself to sleep, to tell our own re-wake from a user's. */
     private var lastSelfSleepAt = 0L
     private var isInForeground = false
+    /** The frame's settings screen is open (or Android settings opened from it). */
+    private var isSettingsOpen = false
     private val endPeekRunnable = Runnable { endPeek() }
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -80,6 +82,7 @@ class MainActivity : AppCompatActivity() {
 
     private val settingsLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            isSettingsOpen = false
             // Opening settings stops the frame, so restart it however settings were left: the
             // Back button too, which used to leave the screen black until someone noticed.
             loadSettings()
@@ -285,8 +288,13 @@ class MainActivity : AppCompatActivity() {
             // Let the frame settle after starting (and avoid update loops right after one)
             delay(2 * 60_000L)
             while (true) {
-                // Not while someone is in settings or another app
-                if (isInForeground) AppUpdater.updateIfAvailable(this@MainActivity)
+                // Not while someone is in settings. Asleep is fine (the best time, really):
+                // after updating, the frame relaunches and goes straight back to sleep.
+                if (isSettingsOpen) {
+                    delay(30 * 60_000L)
+                    continue
+                }
+                AppUpdater.updateIfAvailable(this@MainActivity)
                 delay(6 * 60 * 60_000L)
             }
         }
@@ -339,6 +347,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun settingsAction() {
         val intent = Intent(this, SettingsActivity::class.java)
+        isSettingsOpen = true
         stopNativeFrame()
         settingsLauncher.launch(intent)
     }
