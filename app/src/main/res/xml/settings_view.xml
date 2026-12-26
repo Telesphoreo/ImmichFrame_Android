@@ -1,4 +1,5 @@
-<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <PreferenceCategory android:title="Connection Settings">
         <EditTextPreference
@@ -18,13 +19,42 @@
             android:key="useWebView"
             android:title="Use WebView?" />
         <SwitchPreferenceCompat
-            android:defaultValue="false"
+            android:defaultValue="true"
             android:key="blurredBackground"
+            android:summary="Fill the space around photos with a soft blur of the photo"
             android:title="Blurred Background?" />
         <SwitchPreferenceCompat
-            android:defaultValue="false"
+            android:defaultValue="true"
             android:key="showCurrentDate"
             android:title="Show Current Date?" />
+        <SeekBarPreference
+            android:defaultValue="100"
+            android:key="clockScale"
+            android:max="250"
+            android:summary="Clock, date and weather size, relative to the server's font size"
+            android:title="Clock Size (%)"
+            app:min="50"
+            app:seekBarIncrement="5"
+            app:showSeekBarValue="true" />
+        <SeekBarPreference
+            android:defaultValue="100"
+            android:key="infoScale"
+            android:max="250"
+            android:summary="Photo date, location and people size, relative to the server's font size"
+            android:title="Photo Info Size (%)"
+            app:min="50"
+            app:seekBarIncrement="5"
+            app:showSeekBarValue="true" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="readabilityShading"
+            android:summary="Add soft shading behind the clock and photo info when a photo is too bright to read them"
+            android:title="Readability Shading?" />
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="adaptiveColor"
+            android:summary="Tint the clock and photo info with a color picked from each photo, instead of the server's primary color"
+            android:title="Adaptive Text Color?" />
         <SwitchPreferenceCompat
             android:defaultValue="false"
             android:key="settingsLock"

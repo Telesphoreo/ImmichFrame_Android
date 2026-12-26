@@ -26,6 +26,15 @@ class SettingsFragment : PreferenceFragmentCompat() {
         val chkUseWebView = findPreference<SwitchPreferenceCompat>("useWebView")
         val chkBlurredBackground = findPreference<SwitchPreferenceCompat>("blurredBackground")
         val chkShowCurrentDate = findPreference<SwitchPreferenceCompat>("showCurrentDate")
+        // Options that only apply to the native (non-WebView) frame
+        val nativeOnly = listOfNotNull(
+            chkBlurredBackground,
+            chkShowCurrentDate,
+            findPreference<Preference>("clockScale"),
+            findPreference<Preference>("infoScale"),
+            findPreference<Preference>("adaptiveColor"),
+            findPreference<Preference>("readabilityShading"),
+        )
         val chkActiveTimes = findPreference<SwitchPreferenceCompat>("activeTimes")
         val editActiveSchedule = findPreference<Preference>("active_schedule_edit")
         val adminActiveSchedule = findPreference<Preference>("active_schedule_admin")
@@ -39,8 +48,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
         // Update visibility based on switches
         val useWebView = chkUseWebView?.isChecked ?: false
-        chkBlurredBackground?.isVisible = !useWebView
-        chkShowCurrentDate?.isVisible = !useWebView
+        nativeOnly.forEach { it.isVisible = !useWebView }
         val activeTimes = chkActiveTimes?.isChecked ?: false
         editActiveSchedule?.isVisible = activeTimes
         adminActiveSchedule?.isVisible = activeTimes
@@ -50,9 +58,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         // React to changes
         chkUseWebView?.setOnPreferenceChangeListener { _, newValue ->
             val value = newValue as Boolean
-            chkBlurredBackground?.isVisible = !value
-            chkShowCurrentDate?.isVisible = !value
-            //add android settings button
+            nativeOnly.forEach { it.isVisible = !value }
             true
         }
         chkActiveTimes?.setOnPreferenceChangeListener { _, newValue ->

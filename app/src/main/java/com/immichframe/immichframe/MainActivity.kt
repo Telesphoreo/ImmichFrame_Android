@@ -1,7 +1,5 @@
 package com.immichframe.immichframe
 
-import android.animation.ObjectAnimator
-import android.animation.PropertyValuesHolder
 import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.KeyguardManager
@@ -11,19 +9,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.RelativeSizeSpan
-import android.media.MediaPlayer
 import android.util.Log
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
@@ -34,96 +26,39 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
-import android.widget.ImageView
-import android.widget.TextView
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.WindowCompat
 import androidx.preference.PreferenceManager
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-import retrofit2.Call
-import retrofit2.Callback
-import retrofit2.Response
-import retrofit2.Retrofit
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Locale
 import kotlinx.coroutines.*
 import androidx.lifecycle.lifecycleScope
-import androidx.core.graphics.toColorInt
-import androidx.core.graphics.drawable.toDrawable
 import androidx.core.net.toUri
 import androidx.core.view.isVisible
+import androidx.compose.ui.platform.ComposeView
+import com.immichframe.immichframe.frame.FrameController
+import com.immichframe.immichframe.frame.FrameScreen
+import com.immichframe.immichframe.frame.LocalFrameConfig
+import com.immichframe.immichframe.frame.TapZone
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
-    private lateinit var imageView1: ImageView
-    private lateinit var imageView2: ImageView
-    private lateinit var videoView: VideoView
-    private lateinit var txtPhotoInfo: TextView
-    private lateinit var txtDateTime: TextView
-    private lateinit var btnPrevious: Button
-    private lateinit var btnPause: Button
-    private lateinit var btnNext: Button
+    private lateinit var frameView: ComposeView
     private lateinit var dimOverlay: View
     private lateinit var swipeRefreshLayout: View
-    private lateinit var serverSettings: Helpers.ServerSettings
-    private var retrofit: Retrofit? = null
-    private lateinit var apiService: Helpers.ApiService
     private lateinit var rcpServer: RpcHttpServer
-    private var isWeatherTimerRunning = false
     private var useWebView = true
-    private var blurredBackground = true
-    private var showCurrentDate = true
-    private var currentWeather = ""
-    private var isImageTimerRunning = false
-    private val handler = Handler(Looper.getMainLooper())
-    private var previousImage: Helpers.ImageResponse? = null
-    private var currentImage: Helpers.ImageResponse? = null
-    private var portraitCache: Helpers.ImageResponse? = null
-    // Native video: upcoming assets from api/Asset decide when a video slot comes up
-    private val assetQueue = ArrayDeque<Helpers.AssetSummary>()
-    private var serverBaseUrl = ""
-    private var serverAuthSecret = ""
-    private var isPlayingVideo = false
-    // Bumped on every settings load so api/Asset responses from an earlier session are dropped
-    private var assetQueueGeneration = 0
-    // Bumped when a video starts so image decodes still running in showImage() are dropped
-    private var imageRenderGeneration = 0
-    private var imageVisibilityBeforeVideo = Pair(View.GONE, View.GONE)
-    // Cleared once the first video frame renders; fires if playback never gets that far
-    private val videoStallRunnable = Runnable {
-        if (isPlayingVideo) {
-            Log.w("MainActivity", "Video did not start in time, skipping")
-            onVideoFinished()
-        }
-    }
-    private val imageRunnable = object : Runnable {
-        override fun run() {
-            if (isImageTimerRunning) {
-                handler.postDelayed(this, (serverSettings.interval * 1000).toLong())
-                getNextImage()
-            }
-        }
-    }
-    private val weatherRunnable = object : Runnable {
-        override fun run() {
-            if (isWeatherTimerRunning) {
-                handler.postDelayed(this, 600000)
-                getWeather()
-            }
-        }
-    }
+    private var frameController: FrameController? = null
     private val activeCheckRunnable = object : Runnable {
         override fun run() {
             checkActiveTime()
             handler.postDelayed(this, 30000)
         }
     }
+    private val handler = Handler(Looper.getMainLooper())
     private var isFrameInactive: Boolean? = null
     private var isManualOverride = false
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -134,8 +69,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    private var isShowingFirst = true
-    private var zoomAnimator: ObjectAnimator? = null
 
     private val settingsLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -166,14 +99,7 @@ class MainActivity : AppCompatActivity() {
         webView = findViewById(R.id.webView)
         webView.setBackgroundColor(Color.BLACK)
         webView.loadUrl("about:blank")
-        imageView1 = findViewById(R.id.imageView1)
-        imageView2 = findViewById(R.id.imageView2)
-        videoView = findViewById(R.id.videoView)
-        txtPhotoInfo = findViewById(R.id.txtPhotoInfo)
-        txtDateTime = findViewById(R.id.txtDateTime)
-        btnPrevious = findViewById(R.id.btnPrevious)
-        btnPause = findViewById(R.id.btnPause)
-        btnNext = findViewById(R.id.btnNext)
+        frameView = findViewById(R.id.frameView)
         dimOverlay = findViewById(R.id.dimOverlay)
         swipeRefreshLayout = findViewById(R.id.swipeRefreshLayout)
 
@@ -181,27 +107,6 @@ class MainActivity : AppCompatActivity() {
         swipeRefreshLayout.setOnRefreshListener {
             swipeRefreshLayout.isRefreshing = false
             settingsAction()
-        }
-
-        btnPrevious.setOnClickListener {
-            val toast = Toast.makeText(this, "Previous", Toast.LENGTH_SHORT)
-            toast.setGravity(Gravity.CENTER_VERTICAL or Gravity.START, 0, 0)
-            toast.show()
-            previousAction()
-        }
-
-        btnPause.setOnClickListener {
-            val toast = Toast.makeText(this, "Pause", Toast.LENGTH_SHORT)
-            toast.setGravity(Gravity.CENTER, 0, 0)
-            toast.show()
-            pauseAction()
-        }
-
-        btnNext.setOnClickListener {
-            val toast = Toast.makeText(this, "Next", Toast.LENGTH_SHORT)
-            toast.setGravity(Gravity.CENTER_VERTICAL or Gravity.END, 0, 0)
-            toast.show()
-            nextAction()
         }
 
         rcpServer = RpcHttpServer(
@@ -233,442 +138,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showImage(imageResponse: Helpers.ImageResponse) {
-        val renderGeneration = imageRenderGeneration
-        // Snapshot on the main thread: playVideo() may clear portraitCache while decoding
-        val cachedPortrait = portraitCache
-        CoroutineScope(Dispatchers.IO).launch {
-            //get the window size
-            val decorView = window.decorView
-            val width = decorView.width
-            val height = decorView.height
-            val maxSize = maxOf(width, height)
-
-            var randomBitmap = Helpers.decodeBitmapFromBytes(imageResponse.randomImageBase64)
-            val thumbHashBitmap = Helpers.decodeBitmapFromBytes(imageResponse.thumbHashImageBase64)
-            var isMerged = false
-
-            val isPortrait = randomBitmap.height > randomBitmap.width
-            if (isPortrait && serverSettings.layout == "splitview") {
-                if (cachedPortrait != null) {
-                    var decodedPortraitImageBitmap =
-                        Helpers.decodeBitmapFromBytes(cachedPortrait.randomImageBase64)
-                    decodedPortraitImageBitmap =
-                        Helpers.reduceBitmapQuality(decodedPortraitImageBitmap, maxSize)
-                    randomBitmap = Helpers.reduceBitmapQuality(randomBitmap, maxSize)
-
-                    val colorString =
-                        serverSettings.primaryColor?.takeIf { it.isNotBlank() } ?: "#FFFFFF"
-                    val parsedColor = colorString.toColorInt()
-
-                    randomBitmap =
-                        Helpers.mergeImages(decodedPortraitImageBitmap, randomBitmap, parsedColor)
-                    isMerged = true
-
-                    decodedPortraitImageBitmap.recycle()
-                } else {
-                    // On the main thread, like playVideo(), so a video can't start in between
-                    withContext(Dispatchers.Main) {
-                        if (renderGeneration == imageRenderGeneration) {
-                            portraitCache = imageResponse
-                            getNextRandomImage()
-                        }
-                    }
-                    return@launch
-                }
-            } else {
-                randomBitmap = Helpers.reduceBitmapQuality(randomBitmap, maxSize * 2)
-            }
-
-            withContext(Dispatchers.Main) {
-                if (renderGeneration != imageRenderGeneration) {
-                    // Never attached to a view, so safe to free right away
-                    randomBitmap.recycle()
-                    thumbHashBitmap.recycle()
-                    return@withContext
-                }
-                updateUI(randomBitmap, thumbHashBitmap, isMerged, imageResponse, cachedPortrait)
-            }
-        }
-    }
-
-    private fun updateUI(
-        finalImage: Bitmap,
-        thumbHashBitmap: Bitmap,
-        isMerged: Boolean,
-        imageResponse: Helpers.ImageResponse,
-        mergedPortrait: Helpers.ImageResponse?
-    ) {
-        val imageViewOld = if (isShowingFirst) imageView1 else imageView2
-        val imageViewNew = if (isShowingFirst) imageView2 else imageView1
-
-        zoomAnimator?.cancel()
-        imageViewNew.alpha = 0f
-        imageViewNew.scaleX = 1f
-        imageViewNew.scaleY = 1f
-        imageViewNew.setImageBitmap(finalImage)
-        imageViewNew.visibility = View.VISIBLE
-
-        if (blurredBackground) {
-            imageViewNew.background = thumbHashBitmap.toDrawable(resources)
-        } else {
-            imageViewNew.background = null
-        }
-
-        imageViewNew.animate()
-            .alpha(1f)
-            .setDuration((serverSettings.transitionDuration * 1000).toLong())
-            .withEndAction {
-                if (serverSettings.imageZoom) {
-                    startZoomAnimation(imageViewNew)
-                }
-            }
-            .start()
-
-        imageViewOld.animate()
-            .alpha(0f)
-            .setDuration((serverSettings.transitionDuration * 1000).toLong())
-            .withEndAction {
-                imageViewOld.visibility = View.GONE
-            }
-            .start()
-
-        // Toggle active ImageView
-        isShowingFirst = !isShowingFirst
-
-        if (isMerged && mergedPortrait != null) {
-            val mergedPhotoDate =
-                if (mergedPortrait.photoDate.isNotEmpty() || imageResponse.photoDate.isNotEmpty()) {
-                    "${mergedPortrait.photoDate} | ${imageResponse.photoDate}"
-                } else {
-                    ""
-                }
-
-            val mergedImageLocation =
-                if (mergedPortrait.imageLocation.isNotEmpty() || imageResponse.imageLocation.isNotEmpty()) {
-                    "${mergedPortrait.imageLocation} | ${imageResponse.imageLocation}"
-                } else {
-                    ""
-                }
-
-            updatePhotoInfo(mergedPhotoDate, mergedImageLocation)
-            portraitCache = null
-        } else {
-            updatePhotoInfo(imageResponse.photoDate, imageResponse.imageLocation)
-        }
-
-        updateDateTimeWeather()
-    }
-
-    private fun updatePhotoInfo(photoDate: String, photoLocation: String) {
-        if (serverSettings.showPhotoDate || serverSettings.showImageLocation) {
-            val photoInfo = buildString {
-                if (serverSettings.showPhotoDate && photoDate.isNotEmpty()) {
-                    append(photoDate)
-                }
-                if (serverSettings.showImageLocation && photoLocation.isNotEmpty()) {
-                    if (isNotEmpty()) append("\n")
-                    append(photoLocation)
-                }
-            }
-            txtPhotoInfo.text = photoInfo
-        }
-    }
-
-    private fun updateDateTimeWeather() {
-        if (serverSettings.showClock) {
-            val currentDateTime = Calendar.getInstance().time
-
-            val formattedDate = try {
-                SimpleDateFormat(serverSettings.photoDateFormat, Locale.getDefault()).format(
-                    currentDateTime
-                )
-            } catch (_: Exception) {
-                ""
-            }
-
-            val formattedTime = try {
-                SimpleDateFormat(serverSettings.clockFormat, Locale.getDefault()).format(
-                    currentDateTime
-                )
-            } catch (_: Exception) {
-                ""
-            }
-
-            val dt = if (showCurrentDate && formattedDate.isNotEmpty()) {
-                "$formattedDate\n$formattedTime"
-            } else {
-                formattedTime
-            }
-
-            txtDateTime.text = SpannableString(dt).apply {
-                val start =
-                    if (showCurrentDate && formattedDate.isNotEmpty()) formattedDate.length + 1 else 0
-                setSpan(RelativeSizeSpan(2f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-        }
-
-        if (serverSettings.showWeatherDescription) {
-            txtDateTime.append(currentWeather)
-        }
-    }
-
-    private fun getNextImage() {
-        stopVideo()
-        val next = assetQueue.removeFirstOrNull()
-        when {
-            next == null -> refillAssetQueue()
-            next.type.equals("video", ignoreCase = true) -> playVideo(next.id)
-            // Images keep the RandomImageAndInfo path (date, location, thumbhash, splitview);
-            // the queue only decides when a video slot comes up.
-            else -> getNextRandomImage()
-        }
-    }
-
-    private fun refillAssetQueue() {
-        val generation = assetQueueGeneration
-        apiService.getAssets().enqueue(object : Callback<List<Helpers.AssetSummary>> {
-            override fun onResponse(
-                call: Call<List<Helpers.AssetSummary>>,
-                response: Response<List<Helpers.AssetSummary>>
-            ) {
-                if (generation != assetQueueGeneration || useWebView) return
-                val assets = response.body().orEmpty()
-                if (response.isSuccessful && assets.isNotEmpty()) {
-                    assetQueue.addAll(assets)
-                    getNextImage()
-                } else {
-                    getNextRandomImage()
-                }
-            }
-
-            override fun onFailure(call: Call<List<Helpers.AssetSummary>>, t: Throwable) {
-                if (generation != assetQueueGeneration || useWebView) return
-                Log.w("MainActivity", "Failed to load asset list: ${t.localizedMessage}")
-                getNextRandomImage()
-            }
-        })
-    }
-
-    private fun playVideo(assetId: String) {
-        stopImageTimer()
-        zoomAnimator?.cancel()
-        isPlayingVideo = true
-        imageRenderGeneration++
-        // Don't pair a pre-video portrait with whatever comes after the video
-        portraitCache = null
-
-        // The SurfaceView clears only the video's own rect, so hide the images around it
-        imageVisibilityBeforeVideo = Pair(imageView1.visibility, imageView2.visibility)
-        imageView1.visibility = View.INVISIBLE
-        imageView2.visibility = View.INVISIBLE
-        txtPhotoInfo.text = ""
-
-        val uri = "${serverBaseUrl}api/Asset/$assetId/Asset".toUri()
-            .buildUpon()
-            .appendQueryParameter("assetType", "Video")
-            .build()
-        val headers = if (serverAuthSecret.isNotEmpty()) {
-            mapOf("Authorization" to "Bearer $serverAuthSecret")
-        } else {
-            emptyMap()
-        }
-
-        videoView.setOnPreparedListener { player ->
-            if (serverSettings.playAudio) {
-                player.setVolume(1f, 1f)
-            } else {
-                player.setVolume(0f, 0f)
-            }
-            videoView.start()
-        }
-        videoView.setOnInfoListener { _, what, _ ->
-            if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                handler.removeCallbacks(videoStallRunnable)
-            }
-            false
-        }
-        videoView.setOnCompletionListener { onVideoFinished() }
-        videoView.setOnErrorListener { _, what, extra ->
-            Log.w("MainActivity", "Video $assetId failed (what=$what, extra=$extra)")
-            onVideoFinished()
-            true
-        }
-        videoView.visibility = View.VISIBLE
-        videoView.setVideoURI(uri, headers)
-        handler.postDelayed(videoStallRunnable, 20_000)
-    }
-
-    private fun onVideoFinished() {
-        if (!isPlayingVideo) return
-        getNextImage()
-        startImageTimer()
-    }
-
-    private fun stopVideo() {
-        if (!isPlayingVideo) return
-        isPlayingVideo = false
-        handler.removeCallbacks(videoStallRunnable)
-        videoView.stopPlayback()
-        videoView.visibility = View.GONE
-        imageView1.visibility = imageVisibilityBeforeVideo.first
-        imageView2.visibility = imageVisibilityBeforeVideo.second
-    }
-
-    private fun getNextRandomImage() {
-        apiService.getImageData().enqueue(object : Callback<Helpers.ImageResponse> {
-            override fun onResponse(
-                call: Call<Helpers.ImageResponse>,
-                response: Response<Helpers.ImageResponse>
-            ) {
-                if (response.isSuccessful) {
-                    val imageResponse = response.body()
-                    if (imageResponse != null) {
-                        // A video started while this request was in flight; it was never shown
-                        if (isPlayingVideo) return
-                        previousImage = currentImage
-                        currentImage = imageResponse
-                        showImage(imageResponse)
-                    }
-                } else {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Failed to load image (HTTP ${response.code()})",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-
-            override fun onFailure(call: Call<Helpers.ImageResponse>, t: Throwable) {
-                t.printStackTrace()
-                Toast.makeText(
-                    this@MainActivity,
-                    "Failed to load image: ${t.localizedMessage}",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        })
-    }
-
-    private fun startImageTimer() {
-        // A playing video advances the slideshow itself when it ends
-        if (!isImageTimerRunning && !isPlayingVideo) {
-            isImageTimerRunning = true
-            handler.postDelayed(imageRunnable, (serverSettings.interval * 1000).toLong())
-        }
-    }
-
-    private fun stopImageTimer() {
-        isImageTimerRunning = false
-        handler.removeCallbacks(imageRunnable)
-    }
-
-    private fun startWeatherTimer() {
-        if (!isWeatherTimerRunning) {
-            isWeatherTimerRunning = true
-            handler.post(weatherRunnable)
-        }
-    }
-
-    private fun stopWeatherTimer() {
-        isWeatherTimerRunning = false
-        handler.removeCallbacks(weatherRunnable)
-    }
-
-    private fun startZoomAnimation(imageView: ImageView) {
-        zoomAnimator?.cancel()
-        zoomAnimator = ObjectAnimator.ofPropertyValuesHolder(
-            imageView,
-            PropertyValuesHolder.ofFloat("scaleX", 1f, 1.2f),
-            PropertyValuesHolder.ofFloat("scaleY", 1f, 1.2f)
-        )
-        zoomAnimator?.duration = (serverSettings.interval * 1000).toLong()
-        zoomAnimator?.start()
-    }
-
-    private fun getWeather() {
-        apiService.getWeather().enqueue(object : Callback<Helpers.Weather> {
-            override fun onResponse(
-                call: Call<Helpers.Weather>,
-                response: Response<Helpers.Weather>
-            ) {
-                if (response.isSuccessful) {
-                    val weatherResponse = response.body()
-                    if (weatherResponse != null) {
-                        currentWeather =
-                            "\n ${weatherResponse.location}, ${"%.1f".format(weatherResponse.temperature)}${weatherResponse.unit} \n ${weatherResponse.description}"
-                    }
-                }
-            }
-
-            override fun onFailure(call: Call<Helpers.Weather>, t: Throwable) {
-                Log.e("Weather", "Failed to fetch weather: ${t.message}")
-            }
-        })
-    }
-
-    private fun getServerSettings(
-        onSuccess: (Helpers.ServerSettings) -> Unit,
-        onFailure: (Throwable) -> Unit,
-        maxRetries: Int = 36,
-        retryDelayMillis: Long = 5000
-    ) {
-        var retryCount = 0
-
-        fun attemptFetch() {
-            if (useWebView) {
-                return
-            }
-            apiService.getServerSettings().enqueue(object : Callback<Helpers.ServerSettings> {
-                override fun onResponse(
-                    call: Call<Helpers.ServerSettings>,
-                    response: Response<Helpers.ServerSettings>
-                ) {
-                    if (response.isSuccessful) {
-                        val serverSettingsResponse = response.body()
-                        if (serverSettingsResponse != null) {
-                            onSuccess(serverSettingsResponse)
-                        } else {
-                            handleFailure(Exception("Empty response body"))
-                        }
-                    } else {
-                        handleFailure(Exception("HTTP ${response.code()}: ${response.message()}"))
-                    }
-                }
-
-                override fun onFailure(call: Call<Helpers.ServerSettings>, t: Throwable) {
-                    handleFailure(t)
-                }
-
-                private fun handleFailure(t: Throwable) {
-                    if (useWebView) {
-                        return
-                    }
-                    if (retryCount < maxRetries) {
-                        retryCount++
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Retrying to fetch server settings... Attempt $retryCount of $maxRetries",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            attemptFetch()
-                        }, retryDelayMillis)
-                    } else {
-                        onFailure(t)
-                    }
-                }
-            })
-        }
-
-        attemptFetch()
-    }
-
     @SuppressLint("SetJavaScriptEnabled")
     private fun loadSettings() {
         val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
-        blurredBackground = prefs.getBoolean("blurredBackground", true)
-        showCurrentDate = prefs.getBoolean("showCurrentDate", true)
         var savedUrl = prefs.getString("webview_url", "") ?: ""
         useWebView = prefs.getBoolean("useWebView", true)
         val authSecret = prefs.getString("authSecret", "") ?: ""
@@ -681,17 +153,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.visibility = if (useWebView) View.VISIBLE else View.GONE
-        imageView1.visibility = if (useWebView) View.GONE else View.VISIBLE
-        imageView2.visibility = if (useWebView) View.GONE else View.VISIBLE
-        btnPrevious.visibility = if (useWebView) View.GONE else View.VISIBLE
-        btnPause.visibility = if (useWebView) View.GONE else View.VISIBLE
-        btnNext.visibility = if (useWebView) View.GONE else View.VISIBLE
+        frameView.visibility = if (useWebView) View.GONE else View.VISIBLE
         swipeRefreshLayout.isEnabled = !settingsLock
-        txtPhotoInfo.visibility = View.GONE //enabled in onSettingsLoaded based on server settings
-        txtDateTime.visibility = View.GONE //enabled in onSettingsLoaded based on server settings
-        stopVideo()
-        assetQueue.clear()
-        assetQueueGeneration++
+        stopNativeFrame()
 
         if (activeTimes) {
             handler.removeCallbacks(activeCheckRunnable)
@@ -712,9 +176,6 @@ class MainActivity : AppCompatActivity() {
             } else {
                 savedUrl
             }
-            handler.removeCallbacks(imageRunnable)
-            handler.removeCallbacks(weatherRunnable)
-
             webView.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -776,133 +237,69 @@ class MainActivity : AppCompatActivity() {
             webView.settings.domStorageEnabled = true
             loadWebViewWithRetry(savedUrl)
         } else {
-            serverBaseUrl = if (savedUrl.endsWith("/")) savedUrl else "$savedUrl/"
-            serverAuthSecret = authSecret
-            retrofit = Helpers.createRetrofit(savedUrl, authSecret)
-            apiService = retrofit!!.create(Helpers.ApiService::class.java)
-            getServerSettings(
-                onSuccess = { settings ->
-                    serverSettings = settings
-                    onSettingsLoaded()
-                },
-                onFailure = { error ->
-                    Toast.makeText(
-                        this,
-                        "Failed to load server settings: ${error.localizedMessage}",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            )
+            webView.loadUrl("about:blank")
+            startNativeFrame()
         }
     }
 
-    private fun onSettingsLoaded() {
-        if (serverSettings.imageFill) {
-            imageView1.scaleType = ImageView.ScaleType.CENTER_CROP
-            imageView2.scaleType = ImageView.ScaleType.CENTER_CROP
-        } else {
-            imageView1.scaleType = ImageView.ScaleType.FIT_CENTER
-            imageView2.scaleType = ImageView.ScaleType.FIT_CENTER
+    private fun startNativeFrame() {
+        stopNativeFrame()
+        val controller = FrameController(applicationContext, LocalFrameConfig.fromPrefs(applicationContext))
+        frameController = controller
+        frameView.setContent {
+            FrameScreen(controller, onTap = { zone ->
+                when (zone) {
+                    TapZone.PREVIOUS -> previousAction()
+                    TapZone.PAUSE -> pauseAction()
+                    TapZone.NEXT -> nextAction()
+                }
+            })
         }
-        if (serverSettings.showPhotoDate || serverSettings.showImageLocation) {
-            txtPhotoInfo.visibility = View.VISIBLE
-            txtPhotoInfo.textSize =
-                Helpers.cssFontSizeToSp(serverSettings.baseFontSize, this)
-            if (serverSettings.primaryColor != null) {
-                txtPhotoInfo.setTextColor(
-                    runCatching { serverSettings.primaryColor!!.toColorInt() }
-                        .getOrDefault(Color.WHITE)
-                )
-            } else {
-                txtPhotoInfo.setTextColor(Color.WHITE)
-            }
-        }
-        if (serverSettings.showClock) {
-            txtDateTime.visibility = View.VISIBLE
-            txtDateTime.textSize = Helpers.cssFontSizeToSp(serverSettings.baseFontSize, this)
-            if (serverSettings.primaryColor != null) {
-                txtDateTime.setTextColor(
-                    runCatching { serverSettings.primaryColor!!.toColorInt() }
-                        .getOrDefault(Color.WHITE)
-                )
-            } else {
-                txtDateTime.setTextColor(Color.WHITE)
-            }
-        } else {
-            txtDateTime.visibility = View.GONE
-        }
+        controller.start()
+    }
 
-        getNextImage()
-        startImageTimer()
-
-        if (serverSettings.showWeatherDescription) {
-            startWeatherTimer()
-        }
+    private fun stopNativeFrame() {
+        frameController?.stop()
+        frameController = null
+        frameView.setContent {}
     }
 
     private fun previousAction() {
-        if (!useWebView && !::serverSettings.isInitialized) {
-            return
-        }
         if (useWebView) {
             // Simulate a key press
             webView.requestFocus()
             val event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT)
             dispatchKeyEvent(event)
         } else {
-            // During a video, the last image shown is currentImage, not previousImage
-            val safePreviousImage = if (isPlayingVideo) currentImage else previousImage
-            if (safePreviousImage != null) {
-                stopVideo()
-                stopImageTimer()
-                showImage(safePreviousImage)
-                startImageTimer()
-            }
+            frameController?.previous()
         }
     }
 
     private fun nextAction() {
-        if (!useWebView && !::serverSettings.isInitialized) {
-            return
-        }
         if (useWebView) {
             // Simulate a key press
             webView.requestFocus()
             val event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT)
             dispatchKeyEvent(event)
         } else {
-            stopImageTimer()
-            getNextImage()
-            startImageTimer()
+            frameController?.next()
         }
     }
 
     private fun pauseAction() {
-        if (!useWebView && !::serverSettings.isInitialized) {
-            return
-        }
         if (useWebView) {
             // Simulate a key press
             webView.requestFocus()
             val event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE)
             dispatchKeyEvent(event)
-        } else if (isPlayingVideo) {
-            if (videoView.isPlaying) videoView.pause() else videoView.start()
         } else {
-            zoomAnimator?.cancel()
-            if (isImageTimerRunning) {
-                stopImageTimer()
-            } else {
-                getNextImage()
-                startImageTimer()
-            }
+            frameController?.togglePause()
         }
     }
 
     private fun settingsAction() {
         val intent = Intent(this, SettingsActivity::class.java)
-        stopVideo()
-        stopImageTimer()
+        stopNativeFrame()
         settingsLauncher.launch(intent)
     }
 
@@ -1029,9 +426,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             isFrameInactive = true
             // Stop refreshing content while inactive
-            stopVideo()
-            stopImageTimer()
-            stopWeatherTimer()
+            stopNativeFrame()
             if (useWebView) {
                 webView.loadUrl("about:blank")
             }
@@ -1212,7 +607,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         rcpServer.stop()
-        stopVideo()
+        stopNativeFrame()
         unregisterReceiver(screenStateReceiver)
         handler.removeCallbacksAndMessages(null)
     }
