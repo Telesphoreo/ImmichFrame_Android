@@ -15,18 +15,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
@@ -52,6 +48,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rcpServer: RpcHttpServer
     private var useWebView = true
     private var frameController: FrameController? = null
+    private var webRecovery: WebViewRecovery? = null
+    private lateinit var networkMonitor: NetworkMonitor
+    private lateinit var noConnectionPrompt: View
+    private val showNoConnectionPrompt = Runnable { noConnectionPrompt.visibility = View.VISIBLE }
+    private var rpcStartAttempts = 0
     private val activeCheckRunnable = object : Runnable {
         override fun run() {
             checkActiveTime()
@@ -71,10 +72,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val settingsLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode == RESULT_OK) {
-                loadSettings()
-            }
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            // Opening settings stops the frame, so restart it however settings were left: the
+            // Back button too, which used to leave the screen black until someone noticed.
+            loadSettings()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -98,6 +99,7 @@ class MainActivity : AppCompatActivity() {
 
         webView = findViewById(R.id.webView)
         webView.setBackgroundColor(Color.BLACK)
+        webView.webViewClient = WebViewRecovery.guardClient(::recreateWebView)
         webView.loadUrl("about:blank")
         frameView = findViewById(R.id.frameView)
         dimOverlay = findViewById(R.id.dimOverlay)
@@ -109,6 +111,15 @@ class MainActivity : AppCompatActivity() {
             settingsAction()
         }
 
+        noConnectionPrompt = findViewById(R.id.noConnectionPrompt)
+        findViewById<View>(R.id.btnWifiSettings).setOnClickListener {
+            Helpers.openSystemSettings(this, Settings.ACTION_WIFI_SETTINGS)
+        }
+        networkMonitor = NetworkMonitor(this) { connected -> onNetworkChanged(connected) }
+        networkMonitor.start()
+        // No callback fires when there's no network at all, so arm the prompt up front
+        onNetworkChanged(false)
+
         rcpServer = RpcHttpServer(
             onFrameActiveCommand = { active -> runOnUiThread { setFrameActive(active) } },
             onNextCommand = { runOnUiThread { nextAction() } },
@@ -117,7 +128,7 @@ class MainActivity : AppCompatActivity() {
             onSettingsCommand = { runOnUiThread { settingsAction() } },
             onBrightnessCommand = { brightness -> runOnUiThread { screenBrightnessAction(brightness) } },
         )
-        rcpServer.start()
+        startRpcServer()
 
         registerReceiver(
             screenStateReceiver,
@@ -176,67 +187,19 @@ class MainActivity : AppCompatActivity() {
             } else {
                 savedUrl
             }
-            webView.webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?
-                ): Boolean {
-                    val url = request?.url
-                    if (url != null) {
-                        // Open the URL in the default browser
-                        val intent = Intent(Intent.ACTION_VIEW, url)
-                        startActivity(intent)
-                        return true
-                    }
-                    return false
-                }
-
-                override fun onReceivedError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    error: WebResourceError?
-                ) {
-                    super.onReceivedError(view, request, error)
-
-                    // Subresource errors (XHR, images, event streams) are the page's own
-                    // business. Reloading on them also loops: a reload cancels any request
-                    // still in flight, and that cancellation is reported here as an error.
-                    if (request?.isForMainFrame != true) {
-                        return
-                    }
-
-                    if (error != null) {
-                        view?.loadUrl("file:///android_asset/error_page.html")
-
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            val errorCode = error.errorCode
-                            val errorDescription = error.description.toString().replace("'", "\\'")
-                            view?.evaluateJavascript("showError('$errorCode', '$errorDescription')", null)
-                        }, 500)
-                    }
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        //check url again in case the user has changed it
-                        var currentUrl = prefs.getString("webview_url", "")?.trim() ?: ""
-                        currentUrl = if (authSecret.isNotEmpty()) {
-                            savedUrl.toUri()
-                                .buildUpon()
-                                .appendQueryParameter("authsecret", authSecret)
-                                .build()
-                                .toString()
-                        } else {
-                            currentUrl
-                        }
-                        if (currentUrl.isNotEmpty()) {
-                            webView.loadUrl(currentUrl)
-                        }
-                    }, 5000)
-                }
-            }
-            webView.settings.javaScriptEnabled = true
-            webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
-            webView.settings.domStorageEnabled = true
-            loadWebViewWithRetry(savedUrl)
+            val pageUrl = savedUrl
+            webRecovery?.stop()
+            webRecovery = WebViewRecovery(
+                webView = webView,
+                scope = lifecycleScope,
+                url = { pageUrl },
+                isSuspended = { isFrameInactive == true && !isManualOverride },
+                onRendererGone = ::recreateWebView,
+            ).also { it.start() }
         } else {
+            webRecovery?.stop()
+            webRecovery = null
+            webView.webViewClient = WebViewRecovery.guardClient(::recreateWebView)
             webView.loadUrl("about:blank")
             startNativeFrame()
         }
@@ -262,6 +225,62 @@ class MainActivity : AppCompatActivity() {
         frameController?.stop()
         frameController = null
         frameView.setContent {}
+    }
+
+    /**
+     * The WebView's renderer crashed or was killed (e.g. low memory or a WebView update). A dead
+     * WebView can't be reused, so swap in a fresh one at the same spot and reload the frame.
+     */
+    private fun recreateWebView() {
+        if (isDestroyed) return
+        webRecovery?.stop()
+        webRecovery = null
+        val old = webView
+        val parent = old.parent as? android.view.ViewGroup ?: return
+        val index = parent.indexOfChild(old)
+        val params = old.layoutParams
+        parent.removeView(old)
+        try {
+            old.destroy()
+        } catch (_: Exception) {
+        }
+        webView = WebView(this).apply {
+            id = R.id.webView
+            setBackgroundColor(Color.BLACK)
+            visibility = old.visibility
+            webViewClient = WebViewRecovery.guardClient(::recreateWebView)
+        }
+        parent.addView(webView, index, params)
+        // Native mode only keeps the WebView idle, so the slideshow carries on untouched
+        if (useWebView) loadSettings() else webView.loadUrl("about:blank")
+    }
+
+    /**
+     * Network came or went. Connected: retry the server right away instead of waiting out a
+     * backoff, and hide the prompt. Gone for 10s: offer the Wi-Fi settings (the delay lets the
+     * Wi-Fi connect after boot, or reconnect after a blip, without flashing the prompt).
+     */
+    private fun onNetworkChanged(connected: Boolean) {
+        handler.removeCallbacks(showNoConnectionPrompt)
+        if (connected) {
+            noConnectionPrompt.visibility = View.GONE
+            frameController?.onNetworkAvailable()
+            webRecovery?.checkNow()
+        } else {
+            handler.postDelayed(showNoConnectionPrompt, NO_CONNECTION_PROMPT_DELAY_MS)
+        }
+    }
+
+    /** The RPC port can still be held briefly after a restart; retry instead of crashing. */
+    private fun startRpcServer() {
+        try {
+            rcpServer.start()
+            rpcStartAttempts = 0
+        } catch (e: java.io.IOException) {
+            rpcStartAttempts++
+            Log.w("MainActivity", "RPC server couldn't start (${e.message}), retrying")
+            if (rpcStartAttempts < 10) handler.postDelayed({ startRpcServer() }, 5_000L * rpcStartAttempts)
+        }
     }
 
     private fun previousAction() {
@@ -322,7 +341,12 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 KeyEvent.KEYCODE_DPAD_CENTER -> {
-                    pauseAction()
+                    // With the no-network prompt up, OK opens the Wi-Fi settings
+                    if (noConnectionPrompt.isVisible && !dimOverlay.isVisible) {
+                        Helpers.openSystemSettings(this, Settings.ACTION_WIFI_SETTINGS)
+                    } else {
+                        pauseAction()
+                    }
                     return true
                 }
             }
@@ -411,6 +435,7 @@ class MainActivity : AppCompatActivity() {
             val lp = window.attributes
             lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             window.attributes = lp
+            BackLed.applyForActiveFrame(this)
             if (dimOverlay.isVisible) {
                 dimOverlay.animate()
                     .alpha(0f)
@@ -425,6 +450,7 @@ class MainActivity : AppCompatActivity() {
             }
         } else {
             isFrameInactive = true
+            BackLed.applyForSleepingFrame(this)
             // Stop refreshing content while inactive
             stopNativeFrame()
             if (useWebView) {
@@ -588,6 +614,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemUI()
+        Helpers.cancelPendingSettingsReturn()
+        // The power key toggles the LED behind our back; put it back how the user wants it
+        if (isFrameInactive == false) BackLed.applyForActiveFrame(this)
         // Re-evaluate the schedule whenever the activity returns to the foreground. This is
         // essential when the wake alarm brings an already-running instance forward (which does
         // not re-run onCreate), so the screen powers on immediately instead of waiting for the
@@ -608,40 +637,14 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         rcpServer.stop()
         stopNativeFrame()
+        webRecovery?.stop()
+        networkMonitor.stop()
         unregisterReceiver(screenStateReceiver)
         handler.removeCallbacksAndMessages(null)
     }
 
-    private fun loadWebViewWithRetry(
-        url: String,
-        attempt: Int = 1,
-        maxAttempts: Int = 36
-    ) {
-        lifecycleScope.launch {
-            val reachable = withContext(Dispatchers.IO) {
-                Helpers.isServerReachable(url)
-            }
-
-            if (reachable) {
-                webView.loadUrl(url)
-            } else if (attempt <= maxAttempts) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "Connecting to server... Attempt $attempt of $maxAttempts",
-                    Toast.LENGTH_SHORT
-                ).show()
-
-                delay(5_000)
-                loadWebViewWithRetry(url, attempt + 1, maxAttempts)
-            } else {
-                Toast.makeText(
-                    this@MainActivity,
-                    "Could not connect to server after $maxAttempts attempts",
-                    Toast.LENGTH_LONG
-                ).show()
-
-                webView.loadUrl(url)
-            }
-        }
+    companion object {
+        // Give the Wi-Fi time to connect (after boot) or reconnect (after a blip) first
+        private const val NO_CONNECTION_PROMPT_DELAY_MS = 10_000L
     }
 }

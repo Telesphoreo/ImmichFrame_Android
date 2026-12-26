@@ -53,6 +53,14 @@ data class ExifInfoDto(
     val exifImageHeight: Double? = null,
     // Sent as a string ("6") by the server
     val orientation: String? = null,
+    val fileSizeInByte: Double? = null,
+    val make: String? = null,
+    val model: String? = null,
+    val fNumber: Double? = null,
+    val exposureTime: String? = null,
+    val focalLength: Double? = null,
+    val iso: Double? = null,
+    val rating: Double? = null,
 )
 
 data class PersonDto(val name: String? = null, val birthDate: String? = null)
@@ -66,6 +74,7 @@ data class AssetDto(
     val exifInfo: ExifInfoDto? = null,
     val people: List<PersonDto>? = null,
     val tags: List<TagDto>? = null,
+    val originalFileName: String? = null,
 ) {
     val isVideo: Boolean get() = type.equals("video", ignoreCase = true)
     val isImage: Boolean get() = type.equals("image", ignoreCase = true)
@@ -145,8 +154,11 @@ class FrameApi(serverUrl: String, private val authSecret: String, val clientId: 
     private val serverHost: HttpUrl? = baseUrl.toHttpUrlOrNull()
 
     val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        // The server is normally on the LAN: if it hasn't answered in a few seconds it's down,
+        // and the frame should fall back to saved photos rather than sit on one slide.
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(40, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val request = chain.request()
             val sameServer = serverHost != null &&

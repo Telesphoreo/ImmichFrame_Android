@@ -19,6 +19,41 @@ import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 object Helpers {
+    private val settingsReturnHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingSettingsReturn: Runnable? = null
+
+    /**
+     * Opens a system settings screen, e.g. Wi-Fi. On Android 9 and below (no way back for a
+     * frame without a launcher) the frame comes back to the front after 2 minutes. From
+     * immichFrame/ImmichFrame_Android#86 by Carey Metcalfe.
+     */
+    fun openSystemSettings(activity: android.app.Activity, action: String) {
+        try {
+            activity.startActivity(android.content.Intent(action))
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(activity, "Settings are not available on this device", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.P) {
+            android.widget.Toast.makeText(activity, "Returning to app in 2 minutes…", android.widget.Toast.LENGTH_LONG).show()
+            val appContext = activity.applicationContext
+            cancelPendingSettingsReturn()
+            pendingSettingsReturn = Runnable {
+                pendingSettingsReturn = null
+                appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)?.let {
+                    it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    appContext.startActivity(it)
+                }
+            }.also { settingsReturnHandler.postDelayed(it, 2 * 60 * 1000L) }
+        }
+    }
+
+    /** Call when the user is back in the app, so a pending auto-return doesn't fire later. */
+    fun cancelPendingSettingsReturn() {
+        pendingSettingsReturn?.let(settingsReturnHandler::removeCallbacks)
+        pendingSettingsReturn = null
+    }
+
     fun cssFontSizeToSp(cssSize: String?, context: Context, baseFontSizePx: Float = 16f): Float {
         val resources = context.resources
         val displayMetrics = resources.displayMetrics
@@ -200,9 +235,9 @@ object Helpers {
                 .url(url)
                 .head()
                 .build()
-            reachabilityClient.newCall(request).execute().use {
-                true // any HTTP response = reachable
-            }
+            // A 5xx (including a proxy's error page, e.g. Cloudflare 52x) means the frame isn't
+            // being served yet. Anything else, even 405 for HEAD, means the server is answering.
+            reachabilityClient.newCall(request).execute().use { it.code < 500 }
         } catch (e: Exception) {
             false
         }

@@ -39,6 +39,8 @@ class ScreenSaverService : DreamService() {
     private var useWebView = true
     private var frameController: FrameController? = null
     private val composeOwner = ComposeHostOwner()
+    private var webRecovery: WebViewRecovery? = null
+    private var networkMonitor: NetworkMonitor? = null
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onDreamingStarted() {
@@ -49,6 +51,7 @@ class ScreenSaverService : DreamService() {
         setContentView(R.layout.screen_saver_view)
         webView = findViewById(R.id.webView)
         webView.setBackgroundColor(Color.BLACK)
+        webView.webViewClient = WebViewRecovery.guardClient { finish() }
         webView.loadUrl("about:blank")
         frameView = findViewById(R.id.frameView)
         composeOwner.attach(frameView)
@@ -59,11 +62,21 @@ class ScreenSaverService : DreamService() {
         }
 
         acquireWakeLock()
+        networkMonitor = NetworkMonitor(this) { connected ->
+            if (connected) {
+                frameController?.onNetworkAvailable()
+                webRecovery?.checkNow()
+            }
+        }.also { it.start() }
         loadSettings()
     }
 
     override fun onDreamingStopped() {
         super.onDreamingStopped()
+        webRecovery?.stop()
+        webRecovery = null
+        networkMonitor?.stop()
+        networkMonitor = null
         webViewRetryScope?.cancel()
         webViewRetryScope = null
         frameController?.stop()
@@ -134,53 +147,17 @@ class ScreenSaverService : DreamService() {
             } else {
                 savedUrl
             }
-            webView.webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?
-                ): Boolean {
-                    val url = request?.url
-                    if (url != null) {
-                        // Open the URL in the default browser
-                        val intent = Intent(Intent.ACTION_VIEW, url)
-                        startActivity(intent)
-                        return true
-                    }
-                    return false
-                }
-
-                override fun onReceivedError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    error: WebResourceError?
-                ) {
-                    super.onReceivedError(view, request, error)
-
-                    // Subresource errors (XHR, images, event streams) are the page's own
-                    // business. Reloading on them also loops: a reload cancels any request
-                    // still in flight, and that cancellation is reported here as an error.
-                    if (request?.isForMainFrame != true) {
-                        return
-                    }
-
-                    if (error != null) {
-                        view?.loadUrl("file:///android_asset/error_page.html")
-
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            val errorCode = error.errorCode
-                            val errorDescription = error.description.toString().replace("'", "\\'")
-                            view?.evaluateJavascript("showError('$errorCode', '$errorDescription')", null)
-                        }, 500)
-                    }
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        webView.loadUrl(savedUrl)
-                    }, 5000)
-                }
-            }
-            webView.settings.javaScriptEnabled = true
-            webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
-            webView.settings.domStorageEnabled = true
-            loadWebViewWithRetry(savedUrl)
+            val pageUrl = savedUrl
+            val scope = webViewRetryScope ?: return
+            webRecovery?.stop()
+            webRecovery = WebViewRecovery(
+                webView = webView,
+                scope = scope,
+                url = { pageUrl },
+                isSuspended = { false },
+                // A screensaver can simply end; the system starts a fresh one next time
+                onRendererGone = { finish() },
+            ).also { it.start() }
         } else {
             val controller = FrameController(applicationContext, LocalFrameConfig.fromPrefs(applicationContext))
             frameController = controller
@@ -211,38 +188,5 @@ class ScreenSaverService : DreamService() {
             }
         }
         wakeLock = null
-    }
-
-    private fun loadWebViewWithRetry(
-        url: String,
-        attempt: Int = 1,
-        maxAttempts: Int = 36
-    ) {
-        webViewRetryScope?.launch {
-            val reachable = withContext(Dispatchers.IO) {
-                Helpers.isServerReachable(url)
-            }
-
-            if (reachable) {
-                webView.loadUrl(url)
-            } else if (attempt <= maxAttempts) {
-                Toast.makeText(
-                    this@ScreenSaverService,
-                    "Connecting to server... Attempt $attempt of $maxAttempts",
-                    Toast.LENGTH_SHORT
-                ).show()
-
-                delay(5_000)
-                loadWebViewWithRetry(url, attempt + 1, maxAttempts)
-            } else {
-                Toast.makeText(
-                    this@ScreenSaverService,
-                    "Could not connect to server after $maxAttempts attempts",
-                    Toast.LENGTH_LONG
-                ).show()
-
-                webView.loadUrl(url)
-            }
-        }
     }
 }

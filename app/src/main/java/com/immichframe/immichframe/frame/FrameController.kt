@@ -50,6 +50,8 @@ data class LocalFrameConfig(
     val infoScale: Float,
     val adaptiveColor: Boolean,
     val readabilityShading: Boolean,
+    /** "off", "shift" (drift overlays a few px) or "move" (drift + alternate top/bottom). */
+    val burnInProtection: String,
     val clientId: String,
 ) {
     companion object {
@@ -67,8 +69,9 @@ data class LocalFrameConfig(
                 showCurrentDate = prefs.getBoolean("showCurrentDate", true),
                 clockScale = prefs.getInt("clockScale", 100).coerceIn(25, 300) / 100f,
                 infoScale = prefs.getInt("infoScale", 100).coerceIn(25, 300) / 100f,
-                adaptiveColor = prefs.getBoolean("adaptiveColor", false),
+                adaptiveColor = prefs.getBoolean("adaptiveColor", true),
                 readabilityShading = prefs.getBoolean("readabilityShading", true),
+                burnInProtection = prefs.getString("burnInProtection", "shift") ?: "shift",
                 clientId = clientId,
             )
         }
@@ -100,9 +103,15 @@ class Pane(
     val pan: PanDirection,
     val accent: Int?,
     val info: PaneInfo,
+    val albums: List<String>,
+    /** Blurred copy of the photo, only for the "blur" overlay style. */
+    val blurred: ImageBitmap?,
     /** Opacity of the soft shading behind the clock / info so light text stays readable. */
     val clockShade: Float,
     val infoShade: Float,
+    /** The same, for when burn-in protection has moved the overlays to the top. */
+    val clockShadeTop: Float,
+    val infoShadeTop: Float,
     /** Extra rotation for a video whose file lost its rotation (0, 90, 180, 270). */
     val videoRotation: Int,
 )
@@ -123,6 +132,8 @@ sealed interface FrameStatus {
     data object Connecting : FrameStatus
     data object Ready : FrameStatus
     data class Error(val message: String) : FrameStatus
+    /** The server can't be reached, so the frame is cycling photos saved on the device. */
+    data object Offline : FrameStatus
 }
 
 /**
@@ -133,6 +144,9 @@ sealed interface FrameStatus {
 class FrameController(private val context: Context, val config: LocalFrameConfig) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val api = FrameApi(config.serverUrl, config.authSecret, config.clientId)
+    private val offline = OfflineCache(context, config.serverUrl)
+    /** Wakes any retry wait early, e.g. when the network comes back. */
+    private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     private val _settings = MutableStateFlow<FrameSettings?>(null)
     val settings: StateFlow<FrameSettings?> = _settings.asStateFlow()
@@ -174,8 +188,19 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
             _settings.value = settings
             startWeather(settings)
             startCalendar()
+            startSettingsRefresh()
             runSlides(Direction.NEXT)
         }
+    }
+
+    /** The network is back: stop waiting and retry the server right away. */
+    fun onNetworkAvailable() {
+        wake.trySend(Unit)
+    }
+
+    /** Waits [ms], or less if [onNetworkAvailable] fires first. */
+    private suspend fun waitOrWake(ms: Long) {
+        withTimeoutOrNull(ms) { wake.receive() }
     }
 
     fun stop() {
@@ -188,6 +213,10 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
 
     fun togglePause() {
         _paused.value = !_paused.value
+    }
+
+    fun setPaused(paused: Boolean) {
+        _paused.value = paused
     }
 
     fun onVideoStarted() {
@@ -219,18 +248,54 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
         var attempt = 0
         while (scope.isActive) {
             try {
-                val settings = FrameSettings(api.service.config(config.clientId))
+                val dto = api.service.config(config.clientId)
+                withContext(Dispatchers.IO) { offline.saveSettings(dto) }
                 _status.value = FrameStatus.Ready
-                return settings
+                return FrameSettings(dto)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 attempt++
+                // Start from the last known settings and saved photos rather than a blank
+                // screen; the slideshow keeps trying the server and switches back by itself.
+                val cached = withContext(Dispatchers.IO) {
+                    offline.loadSettings()?.takeIf { offline.hasImages }
+                }
+                if (cached != null) {
+                    Log.w(TAG, "Server unreachable at start, using saved settings: ${e.message}")
+                    _status.value = FrameStatus.Offline
+                    return FrameSettings(cached)
+                }
                 _status.value = FrameStatus.Error(describe(e, "Can't reach the ImmichFrame server"))
-                delay(if (attempt < 12) 5_000 else 30_000)
+                waitOrWake(if (attempt < 12) 5_000 else 30_000)
             }
         }
         return null
+    }
+
+    /**
+     * Picks up server setting changes (e.g. a new interval or layout) without a restart, and
+     * replaces cached settings the frame started with while offline.
+     */
+    private fun startSettingsRefresh() {
+        scope.launch {
+            while (isActive) {
+                waitOrWake(if (_status.value == FrameStatus.Offline) 60_000 else 30 * 60_000L)
+                try {
+                    val dto = api.service.config(config.clientId)
+                    withContext(Dispatchers.IO) { offline.saveSettings(dto) }
+                    val fresh = FrameSettings(dto)
+                    val current = _settings.value
+                    if (current == null || current.signature != fresh.signature) {
+                        _settings.value = fresh
+                        startWeather(fresh)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private fun startWeather(settings: FrameSettings) {
@@ -238,6 +303,7 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
         if (!settings.showClock) return
         weatherJob = scope.launch {
             while (isActive) {
+                var ok = true
                 try {
                     val response = api.service.weather(config.clientId)
                     val body = response.body()
@@ -247,9 +313,11 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    // Keep showing the last weather through a short outage
                     Log.w(TAG, "Weather failed: ${e.message}")
+                    ok = false
                 }
-                delay(10 * 60 * 1000L)
+                if (ok) delay(10 * 60 * 1000L) else waitOrWake(60_000)
             }
         }
     }
@@ -265,6 +333,8 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "Calendar failed: ${e.message}")
+                    waitOrWake(60_000)
+                    continue
                 }
                 delay(10 * 60 * 1000L)
             }
@@ -273,6 +343,8 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
 
     private suspend fun loadWeatherIcon(settings: FrameSettings, weather: WeatherDto): ImageBitmap? {
         val template = settings.weatherIconUrl ?: return null
+        // OpenWeatherMap codes use the built-in icons, so there's nothing to download
+        if (weatherIconRes(weather.iconId) != null) return null
         val id = weather.iconId?.split(',')?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
             ?: return null
         val url = template.replace("{IconId}", java.net.URLEncoder.encode(id, "UTF-8"))
@@ -290,25 +362,33 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
     }
 
     private suspend fun runSlides(first: Direction) {
-        val settings = _settings.value ?: return
         var direction = first
         var failures = 0
         while (scope.isActive) {
+            val settings = _settings.value ?: return
             val slide = try {
                 buildSlide(settings, direction)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to load slide", e)
+                Log.w(TAG, "Failed to load slide: ${e.message}")
                 failures++
+                direction = Direction.NEXT
+                // Out of reach: keep the frame alive with saved photos until the server returns
+                val saved = if (isConnectionProblem(e)) offlineSlide(settings) else null
+                if (saved != null) {
+                    _status.value = FrameStatus.Offline
+                    show(saved)
+                    awaitInterval(settings)
+                    continue
+                }
                 if (failures >= 5) {
                     _status.value = FrameStatus.Error(describe(e, "Couldn't load photos"))
-                    delay(30_000)
+                    waitOrWake(30_000)
                     failures = 0
                 } else {
-                    delay(1_000)
+                    waitOrWake(1_000L * failures)
                 }
-                direction = Direction.NEXT
                 continue
             }
             if (slide == null) {
@@ -319,7 +399,7 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
                     continue
                 }
                 _status.value = FrameStatus.Error("No photos found. Check the server's configuration.")
-                delay(30_000)
+                waitOrWake(30_000)
                 continue
             }
             failures = 0
@@ -329,6 +409,30 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
             direction = Direction.NEXT
             if (slide.videoUrl != null) awaitVideo() else awaitInterval(settings)
         }
+    }
+
+    private fun isConnectionProblem(e: Exception): Boolean = when (e) {
+        is java.io.IOException -> true
+        is HttpException -> e.code() >= 500
+        is HttpStatusException -> e.code >= 500
+        else -> false
+    }
+
+    /** A slide from photos saved on the device, for when the server can't be reached. */
+    private suspend fun offlineSlide(settings: FrameSettings): Slide? {
+        val onScreen = _slide.value?.panes?.map { it.asset.id }?.toSet().orEmpty()
+        val (asset, bytes) = withContext(Dispatchers.IO) { offline.randomImage(onScreen) } ?: return null
+        val pane = try {
+            withContext(Dispatchers.IO) {
+                buildPane(settings, asset, decodeImage(asset, bytes, viewportWidth, viewportHeight),
+                    viewportWidth, viewportHeight, split = false, index = 0, online = false)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        }
+        return Slide(key = ++slideCounter, panes = listOf(pane), videoUrl = null)
     }
 
     private fun show(slide: Slide) {
@@ -480,13 +584,33 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
         split: Boolean,
         index: Int,
     ): Pane {
-        val thumb = ThumbHash.decodeBase64(asset.thumbhash)
-        var bitmap: Bitmap? = null
-        if (!asset.isVideo) {
-            bitmap = downloadImage(asset, targetW, targetH)
+        val bitmap = if (asset.isVideo) null else {
+            val bytes = downloadImage(asset)
+            val decoded = decodeImage(asset, bytes, targetW, targetH)
+            // Only photos that decoded fine are worth keeping for offline use
+            offline.saveImage(asset, bytes)
+            decoded
         }
+        return buildPane(settings, asset, bitmap, targetW, targetH, split, index, online = true)
+    }
+
+    /**
+     * Everything about a pane besides the pixels. With [online] false (photos saved for offline
+     * use) the extra server lookups, faces and albums, are skipped.
+     */
+    private suspend fun buildPane(
+        settings: FrameSettings,
+        asset: AssetDto,
+        bitmap: Bitmap?,
+        targetW: Int,
+        targetH: Int,
+        split: Boolean,
+        index: Int,
+        online: Boolean,
+    ): Pane {
+        val thumb = ThumbHash.decodeBase64(asset.thumbhash)
         val hasNamedPerson = asset.people.orEmpty().any { !it.name.isNullOrBlank() }
-        val faceOrigin = if (settings.imageZoom && hasNamedPerson && !asset.isVideo) {
+        val faceOrigin = if (online && settings.imageZoom && hasNamedPerson && !asset.isVideo) {
             try {
                 api.service.faces(asset.id, config.clientId)
                     .firstOrNull { !it.person?.name.isNullOrBlank() }
@@ -502,7 +626,7 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
                 null
             }
         } else null
-        val albums = if (settings.showAlbumName) {
+        val albums = if (online && settings.showAlbumName) {
             try {
                 api.service.albums(asset.id, config.clientId).mapNotNull { it.albumName }
                     .filter { it.isNotBlank() }
@@ -532,17 +656,30 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
         val clockShade = if (index == 0 && settings.showClock) {
             shade(if (split) RectF(0f, 0.55f, 0.6f, 1f) else RectF(0f, 0.55f, 0.3f, 1f), 3.5f)
         } else 0f
+        val canMove = config.burnInProtection == "move"
+        val infoShadeTop = if (canMove) {
+            shade(if (split) RectF(0.25f, 0f, 1f, 0.2f) else RectF(0.55f, 0f, 1f, 0.18f), 4.5f)
+        } else 0f
+        val clockShadeTop = if (canMove && index == 0 && settings.showClock) {
+            shade(if (split) RectF(0f, 0f, 0.6f, 0.45f) else RectF(0f, 0f, 0.3f, 0.45f), 3.5f)
+        } else 0f
+        // A softly blurred copy of the photo for the "blur" overlay style
+        val blurred = if (settings.style == "blur" && bitmap != null) FrameFormat.blurredCopy(bitmap) else null
         return Pane(
             asset = asset,
             image = bitmap?.asImageBitmap(),
             thumb = thumb?.asImageBitmap(),
+            blurred = blurred?.asImageBitmap(),
             faceOrigin = faceOrigin,
             zoomIn = Random.nextBoolean(),
             pan = PanDirection.entries[Random.nextInt(PanDirection.entries.size)],
             accent = accent,
             info = buildInfo(settings, asset, albums),
+            albums = albums,
             clockShade = clockShade,
             infoShade = infoShade,
+            clockShadeTop = clockShadeTop,
+            infoShadeTop = infoShadeTop,
             // Immich's transcodes can drop the phone's rotation flag, leaving a portrait clip
             // stored sideways. The player shows tagged files upright on its own; the view only
             // applies this when the clip arrives landscape but EXIF says it was shot otherwise.
@@ -578,13 +715,16 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
         )
     }
 
-    /** Downloads an image and decodes it no larger than needed to cover [targetW]x[targetH]. */
-    private fun downloadImage(asset: AssetDto, targetW: Int, targetH: Int): Bitmap {
+    private fun downloadImage(asset: AssetDto): ByteArray {
         val request = Request.Builder().url(api.assetUrl(asset.id, asset.type ?: "image")).build()
-        val bytes = api.http.newCall(request).execute().use { response ->
+        return api.http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw HttpStatusException(response.code)
             response.body.bytes()
         }
+    }
+
+    /** Decodes an image no larger than needed to cover [targetW]x[targetH], upright. */
+    private fun decodeImage(asset: AssetDto, bytes: ByteArray, targetW: Int, targetH: Int): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("Undecodable image ${asset.id}")

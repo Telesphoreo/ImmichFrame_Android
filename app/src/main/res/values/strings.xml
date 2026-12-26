@@ -3,4 +3,24 @@
     <string name="device_admin_description">Allows ImmichFrame to turn off the screen and let the
         device sleep during inactive hours defined in the Active Schedule.</string>
     <string name="active_schedule_always">Always active — tap to add rules</string>
+    <string-array name="burn_in_entries">
+        <item>Off</item>
+        <item>Gently drift the clock and photo info</item>
+        <item>Drift, and move them between top and bottom every 15 minutes</item>
+    </string-array>
+    <string-array name="burn_in_values">
+        <item>off</item>
+        <item>shift</item>
+        <item>move</item>
+    </string-array>
+    <string-array name="back_led_entries">
+        <item>Leave as is (power button toggles it)</item>
+        <item>On while showing photos, off when asleep</item>
+        <item>Always off</item>
+    </string-array>
+    <string-array name="back_led_values">
+        <item>default</item>
+        <item>on</item>
+        <item>off</item>
+    </string-array>
 </resources>

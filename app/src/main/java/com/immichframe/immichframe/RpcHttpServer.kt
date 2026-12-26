@@ -47,6 +47,23 @@ class RpcHttpServer(
                     newFixedLengthResponse("Brightness parameter missing or invalid (should be a value between 0.00 and 1.00, or -1.00 for system default)")
                 }
             }
+            // The back LED on frames that have one (see BackLed)
+            "/led/on", "/led/off" -> {
+                if (!BackLed.isAvailable) {
+                    newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "This frame has no controllable LED")
+                } else {
+                    val on = session.uri == "/led/on"
+                    BackLed.set(on)
+                    newFixedLengthResponse(if (on) "LED on" else "LED off")
+                }
+            }
+            "/led" -> {
+                when (BackLed.read()) {
+                    true -> newFixedLengthResponse("on")
+                    false -> newFixedLengthResponse("off")
+                    null -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "This frame has no controllable LED")
+                }
+            }
             else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Unknown command")
         }
     }

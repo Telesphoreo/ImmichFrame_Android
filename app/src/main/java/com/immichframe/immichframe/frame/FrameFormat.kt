@@ -44,6 +44,9 @@ class FrameSettings(dto: ClientSettingsDto) {
     val splitView = dto.layout?.trim()?.lowercase(Locale.ROOT) == "splitview"
     val locale: Locale = dto.language?.takeIf { it.isNotBlank() }
         ?.let { Locale.forLanguageTag(it.replace('_', '-')) } ?: Locale.getDefault()
+    /** Changes when any setting that affects the slideshow does. */
+    val signature: String = dto.toString()
+
     val showAnyInfo: Boolean
         get() = showPhotoDate || showImageLocation || showImageDesc || showPeopleDesc ||
                 showTagsDesc || showAlbumName
@@ -148,6 +151,46 @@ object FrameFormat {
             formatterCache.getOrPut(pattern to locale) { DateFnsFormatter(pattern, locale) }
         }
         return formatter.format(time)
+    }
+
+    /**
+     * A heavily blurred copy of [bitmap] at a small size, for the frosted "blur" overlay style
+     * (backdrop-blur needs API 31). Downscaling then box-blurring is cheap and, once scaled back
+     * up with bilinear filtering, looks like CSS backdrop-blur-lg.
+     */
+    fun blurredCopy(bitmap: Bitmap): Bitmap? = try {
+        val w = 96
+        val h = (bitmap.height * w / bitmap.width.toFloat()).toInt().coerceAtLeast(1)
+        val small = bitmap.scale(w, h)
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        repeat(3) { boxBlur(px, w, h, 3) }
+        small.setPixels(px, 0, w, 0, 0, w, h)
+        small
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun boxBlur(px: IntArray, w: Int, h: Int, r: Int) {
+        val tmp = IntArray(px.size)
+        fun pass(src: IntArray, dst: IntArray, horizontal: Boolean) {
+            val len = if (horizontal) w else h
+            val lines = if (horizontal) h else w
+            for (line in 0 until lines) {
+                for (i in 0 until len) {
+                    var a = 0; var rr = 0; var g = 0; var b = 0; var n = 0
+                    for (k in -r..r) {
+                        val j = (i + k).coerceIn(0, len - 1)
+                        val c = if (horizontal) src[line * w + j] else src[j * w + line]
+                        a += c ushr 24; rr += (c shr 16) and 0xFF; g += (c shr 8) and 0xFF; b += c and 0xFF; n++
+                    }
+                    val out = ((a / n) shl 24) or ((rr / n) shl 16) or ((g / n) shl 8) or (b / n)
+                    if (horizontal) dst[line * w + i] = out else dst[i * w + line] = out
+                }
+            }
+        }
+        pass(px, tmp, true)
+        pass(tmp, px, false)
     }
 
     /** WCAG relative luminance of an sRGB color (0 = black, 1 = white). */

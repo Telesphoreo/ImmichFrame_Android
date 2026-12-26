@@ -51,10 +51,24 @@
             android:summary="Add soft shading behind the clock and photo info when a photo is too bright to read them"
             android:title="Readability Shading?" />
         <SwitchPreferenceCompat
-            android:defaultValue="false"
+            android:defaultValue="true"
             android:key="adaptiveColor"
             android:summary="Tint the clock and photo info with a color picked from each photo, instead of the server's primary color"
             android:title="Adaptive Text Color?" />
+        <ListPreference
+            android:defaultValue="shift"
+            android:entries="@array/burn_in_entries"
+            android:entryValues="@array/burn_in_values"
+            android:key="burnInProtection"
+            android:title="Burn-in Protection (OLED screens)"
+            app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            android:defaultValue="on"
+            android:entries="@array/back_led_entries"
+            android:entryValues="@array/back_led_values"
+            android:key="backLed"
+            android:title="Back LED"
+            app:useSimpleSummaryProvider="true" />
         <SwitchPreferenceCompat
             android:defaultValue="false"
             android:key="settingsLock"
@@ -89,7 +103,7 @@
         <Preference
             android:key="interactions"
             android:selectable="false"
-            android:summary="⬆️ Open Settings\n🆗 Play/Pause\n⬅️ Previous Image\n➡️ Next Image\n👇 Open Settings (swipe)" />
+            android:summary="⬆️ Open Settings\n🆗 Play/Pause\n⬅️ Previous Image\n➡️ Next Image\n👇 Open Settings (swipe)\n✋ Photo details (long press, native mode)" />
     </PreferenceCategory>
 
     <Preference

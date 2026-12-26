@@ -1,7 +1,6 @@
 package com.immichframe.immichframe.frame
 
 import android.net.Uri
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,7 +8,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -76,7 +74,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.immichframe.immichframe.R
+import kotlin.random.Random
+import androidx.compose.ui.composed
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
 import java.util.Locale
 import androidx.compose.foundation.text.BasicText
@@ -84,6 +91,7 @@ import androidx.compose.ui.util.lerp
 
 val Overpass = FontFamily(
     Font(R.font.overpass_100, FontWeight.Thin),
+    Font(R.font.overpass_300, FontWeight.Light),
     Font(R.font.overpass_400, FontWeight.Normal),
     Font(R.font.overpass_600, FontWeight.SemiBold),
     Font(R.font.overpass_700, FontWeight.Bold),
@@ -100,6 +108,39 @@ fun FrameScreen(controller: FrameController, onTap: ((TapZone) -> Unit)? = null)
     val slide by controller.slide.collectAsState()
     val status by controller.status.collectAsState()
     val paused by controller.paused.collectAsState()
+    // Photo details opened with a long press; the slideshow holds while it's open
+    var infoPane by remember { mutableStateOf<Pane?>(null) }
+    var pausedBeforeInfo by remember { mutableStateOf(false) }
+    fun closeInfo() {
+        if (infoPane != null) {
+            infoPane = null
+            controller.setPaused(pausedBeforeInfo)
+        }
+    }
+    LaunchedEffect(slide?.key) { if (infoPane != null && slide?.panes?.contains(infoPane) != true) closeInfo() }
+    LaunchedEffect(infoPane) {
+        // Don't leave the frame parked on the details if nobody closes them
+        if (infoPane != null) {
+            delay(INFO_AUTO_CLOSE_MS)
+            closeInfo()
+        }
+    }
+
+    val burnIn = remember(controller.config.burnInProtection) { BurnInState(controller.config.burnInProtection) }
+    var driftTarget by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(burnIn) {
+        if (!burnIn.drifts) return@LaunchedEffect
+        while (true) {
+            delay(BurnInState.DRIFT_EVERY_MS)
+            // Small random step inside the drift box, never a jump across it
+            fun step(v: Float) = (v + (Random.nextFloat() * 8f - 4f)).coerceIn(0f, BurnInState.MAX_DRIFT_DP)
+            driftTarget = Offset(step(driftTarget.x), step(driftTarget.y))
+        }
+    }
+    val driftX by animateFloatAsState(driftTarget.x, tween(4000), label = "driftX")
+    val driftY by animateFloatAsState(driftTarget.y, tween(4000), label = "driftY")
+    val drift = Offset(driftX, driftY)
+    val appointments by controller.appointments.collectAsState()
 
     BoxWithConstraints(
         Modifier
@@ -113,16 +154,31 @@ fun FrameScreen(controller: FrameController, onTap: ((TapZone) -> Unit)? = null)
             }
             .then(
                 if (onTap != null) Modifier.pointerInput(Unit) {
-                    detectTapGestures { pos ->
-                        val third = size.width / 3f
-                        onTap(
-                            when {
-                                pos.x < third -> TapZone.PREVIOUS
-                                pos.x > third * 2 -> TapZone.NEXT
-                                else -> TapZone.PAUSE
+                    detectTapGestures(
+                        onLongPress = { pos ->
+                            val current = controller.slide.value ?: return@detectTapGestures
+                            if (infoPane != null) return@detectTapGestures
+                            // In splitview, show the photo that was pressed
+                            val index = if (current.isSplit && pos.x > size.width / 2f) 1 else 0
+                            pausedBeforeInfo = controller.paused.value
+                            controller.setPaused(true)
+                            infoPane = current.panes.getOrNull(index) ?: current.panes.first()
+                        },
+                        onTap = { pos ->
+                            if (infoPane != null) {
+                                closeInfo()
+                                return@detectTapGestures
                             }
-                        )
-                    }
+                            val third = size.width / 3f
+                            onTap(
+                                when {
+                                    pos.x < third -> TapZone.PREVIOUS
+                                    pos.x > third * 2 -> TapZone.NEXT
+                                    else -> TapZone.PAUSE
+                                }
+                            )
+                        },
+                    )
                 } else Modifier
             )
     ) {
@@ -133,6 +189,8 @@ fun FrameScreen(controller: FrameController, onTap: ((TapZone) -> Unit)? = null)
             clockScale = controller.config.clockScale,
             infoScale = controller.config.infoScale,
             density = LocalDensity.current,
+            rootWidthPx = constraints.maxWidth.toFloat(),
+            rootHeightPx = constraints.maxHeight.toFloat(),
         )
 
         if (s != null) {
@@ -144,29 +202,42 @@ fun FrameScreen(controller: FrameController, onTap: ((TapZone) -> Unit)? = null)
                 label = "accent",
             )
             val transitionMs = (s.transitionSeconds * 1000).toInt()
-            AnimatedContent(
-                targetState = slide,
-                contentKey = { it?.key },
-                transitionSpec = {
-                    // Same timing as the web client: fade out, then fade in after the midpoint
-                    fadeIn(tween(transitionMs / 2, delayMillis = transitionMs / 2 + 25)) togetherWith
-                            fadeOut(tween(transitionMs / 2))
-                },
-                label = "slide",
-            ) { current ->
-                if (current != null) {
-                    SlideContent(current, s, controller, metrics, paused)
-                }
+            SlideStack(slide, transitionMs) { current ->
+                val placement = burnIn.placementFor(current.key, appointmentsAtTop(appointments, maxWidth.value))
+                SlideContent(current, s, controller, metrics, paused, placement, drift)
+                if (remember(current.key) { hasBirthdayToday(current.panes) }) Confetti()
             }
 
             if (s.showClock) {
+                val clockAtTop = slide?.let {
+                    burnIn.placementFor(it.key, appointmentsAtTop(appointments, maxWidth.value)).clockAtTop
+                } ?: false
+                val firstPane = slide?.panes?.firstOrNull()
                 val shade by animateFloatAsState(
-                    slide?.panes?.firstOrNull()?.clockShade ?: 0f,
+                    (if (clockAtTop) firstPane?.clockShadeTop else firstPane?.clockShade) ?: 0f,
                     animationSpec = tween(transitionMs.coerceAtLeast(300)),
                     label = "clockShade",
                 )
-                Box(Modifier.align(Alignment.BottomStart).cornerShade(shade, fromStart = true)) {
-                    ClockOverlay(controller, s, metrics, accent)
+                // When burn-in protection moves the clock, it fades across with the photo
+                androidx.compose.animation.Crossfade(
+                    targetState = clockAtTop,
+                    animationSpec = tween(transitionMs.coerceAtLeast(300)),
+                    label = "clockPlacement",
+                ) { top ->
+                    Box(Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier
+                                .align(if (top) Alignment.TopStart else Alignment.BottomStart)
+                                .padding(
+                                    start = drift.x.dp,
+                                    top = if (top) drift.y.dp else 0.dp,
+                                    bottom = if (top) 0.dp else drift.y.dp,
+                                )
+                                .cornerShade(shade, fromStart = true, fromTop = top)
+                        ) {
+                            ClockOverlay(controller, s, metrics, accent, firstPane?.blurred, slide?.isSplit == true, atTop = top)
+                        }
+                    }
                 }
             }
             // Like the web, appointments only show on wide (lg) screens
@@ -181,7 +252,138 @@ fun FrameScreen(controller: FrameController, onTap: ((TapZone) -> Unit)? = null)
         }
 
         StatusOverlay(status, hasSlide = slide != null, Modifier.align(Alignment.Center))
-        TapFeedback(paused, Modifier.align(Alignment.TopCenter))
+        OfflineBadge(status == FrameStatus.Offline, Modifier.align(Alignment.BottomCenter))
+        TapFeedback(paused && infoPane == null, Modifier.align(Alignment.TopCenter))
+        infoPane?.let { pane ->
+            val color = pane.accent?.let { Color(it) } ?: Color(s?.primaryColor ?: 0xFFF5DEB3.toInt())
+            InfoScreen(pane, color, onClose = ::closeInfo)
+        }
+    }
+}
+
+/**
+ * Built-in icon for an OpenWeatherMap icon code ("01d" … "50n"), the codes the ImmichFrame
+ * server reports. Replaces OWM's small, blurry 50px PNGs. Null for anything else.
+ */
+fun weatherIconRes(iconId: String?): Int? {
+    val code = iconId?.split(',')?.firstOrNull()?.trim()?.lowercase() ?: return null
+    if (!Regex("^\\d\\d[dn]$").matches(code)) return null
+    val night = code.endsWith("n")
+    return when (code.take(2)) {
+        "01" -> if (night) R.drawable.ic_mdi_weather_night else R.drawable.ic_mdi_weather_sunny
+        "02" -> if (night) R.drawable.ic_mdi_weather_night_partly_cloudy else R.drawable.ic_mdi_weather_partly_cloudy
+        "03", "04" -> R.drawable.ic_mdi_weather_cloudy
+        "09" -> R.drawable.ic_mdi_weather_pouring
+        "10" -> if (night) R.drawable.ic_mdi_weather_rainy else R.drawable.ic_mdi_weather_partly_rainy
+        "11" -> R.drawable.ic_mdi_weather_lightning_rainy
+        "13" -> R.drawable.ic_mdi_weather_snowy
+        "50" -> R.drawable.ic_mdi_weather_fog
+        else -> null
+    }
+}
+
+private const val INFO_AUTO_CLOSE_MS = 2 * 60 * 1000L
+
+/** Appointments show at the top right on wide screens (as on the web). */
+private fun appointmentsAtTop(appointments: List<AppointmentDto>, widthDp: Float) =
+    appointments.isNotEmpty() && widthDp >= 1024f
+
+/** A quiet note while the frame shows saved photos because the server can't be reached. */
+@Composable
+private fun OfflineBadge(visible: Boolean, modifier: Modifier) {
+    AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut(), modifier = modifier) {
+        BasicText(
+            "Offline · showing saved photos",
+            style = TextStyle(
+                color = Color.White.copy(alpha = 0.75f), fontFamily = Overpass,
+                fontWeight = FontWeight.Normal, fontSize = 13.sp,
+            ),
+            modifier = Modifier
+                .padding(12.dp)
+                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+    }
+}
+
+private class SlideLayer(val slide: Slide) {
+    val alpha = androidx.compose.animation.core.Animatable(0f)
+}
+
+/**
+ * Photos stacked with their own opacity. A normal advance uses the web client's timing: the old
+ * photo fades out, then the new one fades in after the midpoint. If a skip interrupts a
+ * transition, everything on screen fades out from wherever it is while the new photo fades in
+ * at the same time, so a half-finished fade never snaps away or leaves a black gap.
+ */
+@Composable
+private fun SlideStack(slide: Slide?, transitionMs: Int, content: @Composable (Slide) -> Unit) {
+    val layers = remember { androidx.compose.runtime.mutableStateListOf<SlideLayer>() }
+    LaunchedEffect(slide?.key) {
+        val target = slide ?: return@LaunchedEffect
+        if (layers.any { it.slide.key == target.key }) return@LaunchedEffect
+        val half = (transitionMs / 2).coerceAtLeast(1)
+        val previous = layers.toList()
+        // Mid-transition if anything on screen is partly faded
+        val interrupted = previous.size > 1 || previous.any { it.alpha.value < 0.999f }
+        val layer = SlideLayer(target)
+        layers.add(layer)
+        kotlinx.coroutines.coroutineScope {
+            previous.forEach { old ->
+                launch {
+                    // Fade out from the current opacity at the normal speed
+                    old.alpha.animateTo(0f, tween((half * old.alpha.value).toInt().coerceAtLeast(1)))
+                    layers.remove(old)
+                }
+            }
+            launch {
+                if (previous.isNotEmpty() && !interrupted) delay(half + 25L)
+                layer.alpha.animateTo(1f, tween(half))
+            }
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        layers.forEach { layer ->
+            androidx.compose.runtime.key(layer.slide.key) {
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = layer.alpha.value }) {
+                    content(layer.slide)
+                }
+            }
+        }
+    }
+}
+
+/** Where the overlays sit for one slide, plus the slow drift (burn-in protection). */
+data class OverlayPlacement(val clockAtTop: Boolean, val infoAtTop: Boolean)
+
+/**
+ * Burn-in protection for OLED frames. "shift": the clock and photo info drift within a small
+ * box, a step every few minutes, eased over seconds so it isn't noticeable. "move": also swap
+ * them between the bottom and the top every [MOVE_EVERY_MS], at a photo change so the move
+ * hides in the crossfade. Placement is fixed per slide, so a photo fading out keeps its spot.
+ */
+class BurnInState(private val mode: String) {
+    private val placements = HashMap<Long, OverlayPlacement>()
+    private var atTop = false
+    private var lastMove = android.os.SystemClock.uptimeMillis()
+
+    val drifts: Boolean get() = mode == "shift" || mode == "move"
+
+    fun placementFor(slideKey: Long, appointmentsAtTop: Boolean): OverlayPlacement =
+        placements.getOrPut(slideKey) {
+            if (mode == "move" && android.os.SystemClock.uptimeMillis() - lastMove >= MOVE_EVERY_MS) {
+                atTop = !atTop
+                lastMove = android.os.SystemClock.uptimeMillis()
+            }
+            if (placements.size > 8) placements.keys.sorted().take(placements.size - 8).forEach { placements.remove(it) }
+            // Appointments own the top right, so the photo info stays at the bottom then
+            OverlayPlacement(clockAtTop = atTop, infoAtTop = atTop && !appointmentsAtTop)
+        }
+
+    companion object {
+        const val MOVE_EVERY_MS = 15 * 60 * 1000L
+        const val DRIFT_EVERY_MS = 3 * 60 * 1000L
+        const val MAX_DRIFT_DP = 12f
     }
 }
 
@@ -195,7 +397,15 @@ class FrameMetrics(
     val clockScale: Float,
     val infoScale: Float,
     private val density: Density,
+    val rootWidthPx: Float = 0f,
+    val rootHeightPx: Float = 0f,
 ) {
+    /** Where pane [index] sits on screen (root coordinates, px). */
+    fun paneRect(index: Int, split: Boolean): androidx.compose.ui.geometry.Rect {
+        val w = if (split) rootWidthPx / 2f else rootWidthPx
+        return androidx.compose.ui.geometry.Rect(index * w, 0f, index * w + w, rootHeightPx)
+    }
+
     private val lg = viewportWidthDp >= 1024f
     private val md = viewportWidthDp >= 768f
 
@@ -255,6 +465,8 @@ private fun SlideContent(
     controller: FrameController,
     metrics: FrameMetrics,
     paused: Boolean,
+    placement: OverlayPlacement,
+    drift: Offset,
 ) {
     if (slide.isSplit) {
         val border = Color(settings.primaryColor)
@@ -272,12 +484,12 @@ private fun SlideContent(
                             drawRect(border, topLeft = Offset(x, 0f), size = androidx.compose.ui.geometry.Size(w, size.height))
                         }
                 ) {
-                    PaneContent(pane, slide, settings, controller, metrics, paused, split = true)
+                    PaneContent(pane, slide, settings, controller, metrics, paused, split = true, placement, drift)
                 }
             }
         }
     } else {
-        PaneContent(slide.panes.first(), slide, settings, controller, metrics, paused, split = false)
+        PaneContent(slide.panes.first(), slide, settings, controller, metrics, paused, split = false, placement, drift)
     }
 }
 
@@ -290,6 +502,8 @@ private fun PaneContent(
     metrics: FrameMetrics,
     paused: Boolean,
     split: Boolean,
+    placement: OverlayPlacement,
+    drift: Offset,
 ) {
     Box(Modifier.fillMaxSize().clipToBounds()) {
         if (controller.config.blurredBackground && pane.thumb != null) {
@@ -308,10 +522,23 @@ private fun PaneContent(
             KenBurnsImage(pane, settings)
         }
         if (settings.showAnyInfo && !pane.info.isEmpty) {
-            Box(Modifier.align(Alignment.BottomEnd).cornerShade(pane.infoShade, fromStart = false)) {
+            val top = placement.infoAtTop
+            Box(
+                Modifier
+                    .align(if (top) Alignment.TopEnd else Alignment.BottomEnd)
+                    .padding(
+                        end = drift.x.dp,
+                        top = if (top) drift.y.dp else 0.dp,
+                        bottom = if (top) 0.dp else drift.y.dp,
+                    )
+                    .cornerShade(if (top) pane.infoShadeTop else pane.infoShade, fromStart = false, fromTop = top)
+            ) {
                 AssetInfoOverlay(
                     pane.info, settings, metrics, split, pane.accent?.let { Color(it) },
                     shadow = pane.infoShade > 0f,
+                    blurred = pane.blurred,
+                    paneIndex = slide.panes.indexOf(pane).coerceAtLeast(0),
+                    atTop = top,
                 )
             }
         }
@@ -407,13 +634,13 @@ private fun VideoContent(
  * over bright photos. [alpha] comes from the measured brightness behind the overlay, so dark
  * photos get none and look exactly like the web client.
  */
-private fun Modifier.cornerShade(alpha: Float, fromStart: Boolean): Modifier =
+private fun Modifier.cornerShade(alpha: Float, fromStart: Boolean, fromTop: Boolean = false): Modifier =
     if (alpha <= 0.01f) this else drawBehind {
         // Even shading over the whole overlay, feathering out past its edges. Centred a little
         // towards the screen corner, which hides the part that falls off-screen.
         val center = Offset(
             if (fromStart) size.width * 0.42f else size.width * 0.58f,
-            size.height * 0.56f,
+            if (fromTop) size.height * 0.44f else size.height * 0.56f,
         )
         val rx = size.width * 0.78f
         val ry = size.height * 0.82f
@@ -439,7 +666,7 @@ private fun AppointmentsOverlay(controller: FrameController, settings: FrameSett
     if (appointments.isEmpty()) return
     val small = frameTextStyle(m, m.clockDp(0.75f), m.clockDp(1f), FontWeight.Normal, accent, null)
         .copy(textAlign = TextAlign.Start)
-    val light = small.copy(fontWeight = FontWeight.Thin)
+    val light = small.copy(fontWeight = FontWeight.Light)
     val body = frameTextStyle(m, m.clockDp(1f), m.clockDp(1.5f), FontWeight.Normal, accent, null)
         .copy(textAlign = TextAlign.Start)
     // m-5, max-w-[20%], min-w-[10%]; cards are bg-gray-600/90 rounded-md p-3 mb-2
@@ -480,6 +707,9 @@ private fun Modifier.overlayBackground(
     secondary: Color,
     shape: Shape,
     gradientFromStart: Boolean,
+    blurred: ImageBitmap? = null,
+    paneRect: androidx.compose.ui.geometry.Rect? = null,
+    fill: Boolean = true,
 ): Modifier = when (style) {
     "solid" -> background(secondary, shape)
     "transition" -> background(
@@ -488,13 +718,58 @@ private fun Modifier.overlayBackground(
             else listOf(Color.Transparent, secondary)
         )
     )
-    // backdrop-blur needs API 31; a translucent panel reads the same at a glance
-    "blur" -> background(secondary.copy(alpha = 0.35f), shape)
+    "blur" -> if (blurred != null && paneRect != null) frosted(blurred, paneRect, fill, shape, secondary)
+    else background(secondary.copy(alpha = 0.35f), shape) // e.g. videos: no still to blur
     else -> this
 }
 
+/**
+ * Frosted glass like CSS backdrop-blur. Real backdrop blur needs API 31, so this draws a
+ * pre-blurred copy of the photo inside the panel, lined up with where the photo sits on screen
+ * (it ignores the slow zoom, which the blur hides).
+ */
+private fun Modifier.frosted(
+    blurred: ImageBitmap,
+    paneRect: androidx.compose.ui.geometry.Rect,
+    fill: Boolean,
+    shape: Shape,
+    tint: Color,
+): Modifier = composed {
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    onGloballyPositioned { origin = it.positionInRoot() }
+        .drawBehind {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val path = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }
+            clipPath(path) {
+                val bw = blurred.width.toFloat()
+                val bh = blurred.height.toFloat()
+                val scale = if (fill) maxOf(paneRect.width / bw, paneRect.height / bh)
+                else minOf(paneRect.width / bw, paneRect.height / bh)
+                val dw = bw * scale
+                val dh = bh * scale
+                val left = paneRect.left + (paneRect.width - dw) / 2f - origin.x
+                val top = paneRect.top + (paneRect.height - dh) / 2f - origin.y
+                drawImage(
+                    blurred,
+                    dstOffset = IntOffset(left.toInt(), top.toInt()),
+                    dstSize = IntSize(dw.toInt(), dh.toInt()),
+                    filterQuality = FilterQuality.Low,
+                )
+                drawRect(tint.copy(alpha = 0.18f))
+            }
+        }
+}
+
 @Composable
-private fun ClockOverlay(controller: FrameController, settings: FrameSettings, m: FrameMetrics, accent: Color) {
+private fun ClockOverlay(
+    controller: FrameController,
+    settings: FrameSettings,
+    m: FrameMetrics,
+    accent: Color,
+    blurred: ImageBitmap?,
+    split: Boolean,
+    atTop: Boolean = false,
+) {
     val weather by controller.weather.collectAsState()
     val weatherIcon by controller.weatherIcon.collectAsState()
     var now by remember { mutableStateOf(ZonedDateTime.now()) }
@@ -513,7 +788,9 @@ private fun ClockOverlay(controller: FrameController, settings: FrameSettings, m
             .width(IntrinsicSize.Max)
             .overlayBackground(
                 settings.style, Color(settings.secondaryColor),
-                RoundedCornerShape(topEnd = radius), gradientFromStart = true,
+                if (atTop) RoundedCornerShape(bottomEnd = radius) else RoundedCornerShape(topEnd = radius),
+                gradientFromStart = true,
+                blurred = blurred, paneRect = m.paneRect(0, split), fill = settings.imageFill,
             )
             .padding(
                 start = pad, top = pad, bottom = pad,
@@ -526,7 +803,8 @@ private fun ClockOverlay(controller: FrameController, settings: FrameSettings, m
                 FrameFormat.format(now, settings.clockDateFormat, settings.locale),
                 style = frameTextStyle(
                     m, m.clockDp(m.clockDate.first), m.clockDp(m.clockDate.second),
-                    FontWeight.Thin, accent, shadowSm(m),
+                    // The web uses weight 100; 300 stays elegant but reads far better at a distance
+                    FontWeight.Light, accent, shadowSm(m),
                 ),
                 softWrap = false,
             )
@@ -547,7 +825,25 @@ private fun ClockOverlay(controller: FrameController, settings: FrameSettings, m
                 FontWeight.SemiBold, accent, shadowSm(m),
             )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                weatherIcon?.let {
+                val builtIn = weatherIconRes(w.iconId)
+                if (builtIn != null) {
+                    // Crisp vector icon in the text color, with the same soft shadow as the text
+                    val iconSize = m.clockDp(m.clockWeather.first) * 1.15f
+                    val icon = ImageVector.vectorResource(builtIn)
+                    Box(Modifier.padding(end = m.clockDp(m.clockWeather.first) * 0.35f)) {
+                        Image(
+                            icon, contentDescription = null,
+                            colorFilter = ColorFilter.tint(Color.Black.copy(alpha = 0.55f)),
+                            modifier = Modifier.size(iconSize).offset(x = 2.dp, y = 2.dp),
+                        )
+                        Image(
+                            icon, contentDescription = w.description,
+                            colorFilter = ColorFilter.tint(accent),
+                            modifier = Modifier.size(iconSize),
+                        )
+                    }
+                } else weatherIcon?.let {
+                    // A custom icon set from the server's weatherIconUrl
                     val iconSize = (50f * m.clockScale).dp
                     Image(
                         it, contentDescription = w.description,
@@ -581,6 +877,9 @@ private fun AssetInfoOverlay(
     split: Boolean,
     paneAccent: Color?,
     shadow: Boolean,
+    blurred: ImageBitmap?,
+    paneIndex: Int,
+    atTop: Boolean = false,
 ) {
     val color = paneAccent ?: Color(settings.primaryColor)
     val radius = m.infoDp(1f)
@@ -596,7 +895,9 @@ private fun AssetInfoOverlay(
             .width(IntrinsicSize.Max)
             .overlayBackground(
                 settings.style, Color(settings.secondaryColor),
-                RoundedCornerShape(topStart = radius), gradientFromStart = false,
+                if (atTop) RoundedCornerShape(bottomStart = radius) else RoundedCornerShape(topStart = radius),
+                gradientFromStart = false,
+                blurred = blurred, paneRect = m.paneRect(paneIndex, split), fill = settings.imageFill,
             )
             .padding(
                 start = m.infoDp(0.25f) + if (settings.style == "transition") m.infoDp(2.5f) else 0.dp,
@@ -654,7 +955,7 @@ private fun ProgressBar(controller: FrameController, color: Color, modifier: Mod
 private fun StatusOverlay(status: FrameStatus, hasSlide: Boolean, modifier: Modifier) {
     val text = when (status) {
         FrameStatus.Connecting -> if (hasSlide) null else "Connecting…"
-        FrameStatus.Ready -> null
+        FrameStatus.Ready, FrameStatus.Offline -> null
         is FrameStatus.Error -> status.message
     } ?: return
     BasicText(
