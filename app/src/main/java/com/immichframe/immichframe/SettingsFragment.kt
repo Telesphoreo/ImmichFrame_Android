@@ -177,6 +177,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
         // The back LED only exists on some frames (see BackLed)
         findPreference<Preference>("backLed")?.isVisible = BackLed.isAvailable
+        findPreference<Preference>("powerButtonSleeps")?.isVisible = BackLed.isAvailable
     }
 
     override fun onResume() {

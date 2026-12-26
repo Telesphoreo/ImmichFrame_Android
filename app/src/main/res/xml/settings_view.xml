@@ -150,6 +150,11 @@
             android:key="backLed"
             android:title="Back LED"
             app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="powerButtonSleeps"
+            android:summary="A short press turns the frame off (this frame's button only toggles the LED otherwise); press again to wake it"
+            android:title="Power Button Sleeps the Frame" />
         <Preference
             android:defaultValue=""
             android:key="androidSettings"

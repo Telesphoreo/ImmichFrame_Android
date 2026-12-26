@@ -34,9 +34,17 @@ object BackLed {
         null
     }
 
+    /** When we last wrote the node, so the power-button watcher can ignore our own changes. */
+    @Volatile
+    private var lastWriteAt = 0L
+
+    fun wroteRecently(): Boolean =
+        android.os.SystemClock.elapsedRealtime() - lastWriteAt < 2_000L
+
     fun set(on: Boolean): Boolean {
         if (!isAvailable) return false
         return try {
+            lastWriteAt = android.os.SystemClock.elapsedRealtime()
             File(NODE).writeText(if (on) "1" else "0")
             true
         } catch (e: Exception) {

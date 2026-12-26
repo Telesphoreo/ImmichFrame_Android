@@ -69,6 +69,32 @@ class MainActivity : AppCompatActivity() {
     /** The frame's settings screen is open (or Android settings opened from it). */
     private var isSettingsOpen = false
     private val endPeekRunnable = Runnable { endPeek() }
+    /** Put to sleep with the power button: stays asleep until the next press. */
+    private var isUserSleep = false
+    private var lastLedState: Boolean? = null
+    /**
+     * On these frames a short press of the power button doesn't sleep the device: the vendor's
+     * firmware only toggles the back LED. Watch for that toggle (one we didn't make) and treat
+     * it as "turn the frame off", so the button does what people expect.
+     */
+    private val powerButtonWatcher = object : Runnable {
+        override fun run() {
+            val power = getSystemService(POWER_SERVICE) as PowerManager
+            if (power.isInteractive) {
+                val state = BackLed.read()
+                if (state != null) {
+                    val previous = lastLedState
+                    lastLedState = state
+                    if (previous != null && previous != state && !BackLed.wroteRecently()) {
+                        onPowerButtonPressed()
+                    }
+                }
+            } else {
+                lastLedState = null
+            }
+            handler.postDelayed(this, 400)
+        }
+    }
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -138,6 +164,7 @@ class MainActivity : AppCompatActivity() {
         )
         startRpcServer()
         startUpdateChecks()
+        if (BackLed.isAvailable) handler.post(powerButtonWatcher)
 
         registerReceiver(
             screenStateReceiver,
@@ -161,6 +188,8 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun loadSettings() {
         val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+        // Apply the LED choice right away (e.g. just changed in settings), not at the next wake
+        if (isFrameInactive == false || isManualOverride) BackLed.applyForActiveFrame(this)
         var savedUrl = prefs.getString("webview_url", "") ?: ""
         useWebView = prefs.getBoolean("useWebView", true)
         val authSecret = prefs.getString("authSecret", "") ?: ""
@@ -429,6 +458,14 @@ class MainActivity : AppCompatActivity() {
         val schedule = Helpers.parseActiveSchedule(prefs.getString("activeSchedule", null))
         val shouldBeActive = Helpers.isActiveNow(schedule, Calendar.getInstance())
 
+        // Put to sleep with the power button: stay asleep until the next press (or until the
+        // schedule turns the frame off anyway, after which it resumes normally)
+        if (isUserSleep) {
+            if (!shouldBeActive) isUserSleep = false
+            lastScheduleActive = shouldBeActive
+            return
+        }
+
         // A remote /on holds until the schedule itself next changes (or /off)
         if (isRemoteOverride) {
             if (lastScheduleActive == null || lastScheduleActive == shouldBeActive) {
@@ -536,6 +573,7 @@ class MainActivity : AppCompatActivity() {
         // Manual power-button override: when the schedule has put the frame to sleep and the
         // user turns the screen on, temporarily show the frame without forcing it to stay on.
         if (isFrameInactive == true && !isManualOverride) {
+            isUserSleep = false
             // The screen came on inside active hours (e.g. the morning wake alarm): resume
             // the frame properly rather than starting a temporary peek
             val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
@@ -546,6 +584,19 @@ class MainActivity : AppCompatActivity() {
             }
             startPeek()
         }
+    }
+
+    /** A short press of the power button while the frame is on: turn it off. */
+    private fun onPowerButtonPressed() {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+        if (!prefs.getBoolean("powerButtonSleeps", true)) return
+        if (isFrameInactive == true && !isManualOverride) return
+        Log.i("MainActivity", "Power button pressed: putting the frame to sleep")
+        handler.removeCallbacks(endPeekRunnable)
+        isManualOverride = false
+        isRemoteOverride = false
+        isUserSleep = true
+        setFrameActive(false)
     }
 
     /** Someone woke the frame outside active hours: show photos for a while, then sleep. */
