@@ -1,32 +1,79 @@
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
-    <PreferenceCategory android:title="Connection Settings">
+    <PreferenceCategory android:title="Connection">
         <EditTextPreference
             android:defaultValue=""
             android:inputType="textUri"
             android:key="webview_url"
-            android:title="ImmichFrame Server URL" />
+            android:title="ImmichFrame Server URL"
+            app:useSimpleSummaryProvider="true" />
         <EditTextPreference
             android:defaultValue=""
             android:key="authSecret"
             android:title="Authorization Secret" />
-    </PreferenceCategory>
-
-    <PreferenceCategory android:title="Display Options">
         <SwitchPreferenceCompat
             android:defaultValue="true"
             android:key="useWebView"
+            android:summary="Show the server's web page instead of the native frame. Only needed for custom CSS."
             android:title="Use WebView?" />
+    </PreferenceCategory>
+
+    <!-- Native frame only; hidden in WebView mode -->
+    <PreferenceCategory
+        android:key="whatsShown"
+        android:title="What's Shown">
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="photosOnly"
+            android:summary="Hide the clock, weather and photo info: just the photos"
+            android:title="Photos Only" />
         <SwitchPreferenceCompat
             android:defaultValue="true"
-            android:key="blurredBackground"
-            android:summary="Fill the space around photos with a soft blur of the photo"
-            android:title="Blurred Background?" />
+            android:key="showClockLocal"
+            android:title="Clock" />
         <SwitchPreferenceCompat
             android:defaultValue="true"
             android:key="showCurrentDate"
-            android:title="Show Current Date?" />
+            android:title="Today's Date" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="showWeatherLocal"
+            android:title="Weather" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="showPhotoDateLocal"
+            android:title="Photo Date" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="showLocationLocal"
+            android:title="Photo Location" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="showPeopleLocal"
+            android:title="People" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="showDescriptionLocal"
+            android:title="Description" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="showTagsLocal"
+            android:title="Tags" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="showAlbumLocal"
+            android:title="Album" />
+        <Preference
+            android:key="whatsShownNote"
+            android:selectable="false"
+            android:summary="These can only hide things. Items the server's settings turn off stay off." />
+    </PreferenceCategory>
+
+    <!-- Native frame only; hidden in WebView mode -->
+    <PreferenceCategory
+        android:key="appearance"
+        android:title="Appearance">
         <SeekBarPreference
             android:defaultValue="100"
             android:key="clockScale"
@@ -47,39 +94,34 @@
             app:showSeekBarValue="true" />
         <SwitchPreferenceCompat
             android:defaultValue="true"
-            android:key="readabilityShading"
-            android:summary="Add soft shading behind the clock and photo info when a photo is too bright to read them"
-            android:title="Readability Shading?" />
-        <SwitchPreferenceCompat
-            android:defaultValue="true"
             android:key="adaptiveColor"
             android:summary="Tint the clock and photo info with a color picked from each photo, instead of the server's primary color"
-            android:title="Adaptive Text Color?" />
+            android:title="Adaptive Text Color" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="readabilityShading"
+            android:summary="Add soft shading behind the clock and photo info when a photo is too bright to read them"
+            android:title="Readability Shading" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="blurredBackground"
+            android:summary="Fill the space around photos with a soft blur of the photo"
+            android:title="Blurred Background" />
         <ListPreference
             android:defaultValue="shift"
             android:entries="@array/burn_in_entries"
             android:entryValues="@array/burn_in_values"
             android:key="burnInProtection"
-            android:title="Burn-in Protection (OLED screens)"
+            android:title="Burn-in Protection"
             app:useSimpleSummaryProvider="true" />
-        <ListPreference
-            android:defaultValue="on"
-            android:entries="@array/back_led_entries"
-            android:entryValues="@array/back_led_values"
-            android:key="backLed"
-            android:title="Back LED"
-            app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat
-            android:defaultValue="false"
-            android:key="settingsLock"
-            android:title="Lock access to these settings?" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="Active Times">
         <SwitchPreferenceCompat
             android:defaultValue="false"
             android:key="activeTimes"
-            android:title="Set Active Hours?" />
+            android:summary="Turn the screen off outside these hours"
+            android:title="Set Active Hours" />
         <Preference
             android:dependency="activeTimes"
             android:key="active_schedule_edit"
@@ -90,20 +132,46 @@
             android:key="active_schedule_admin"
             android:summary="Allow the frame to turn off the screen and sleep the device during inactive hours"
             android:title="Enable Screen-Off Permission" />
+        <ListPreference
+            android:defaultValue="5"
+            android:dependency="activeTimes"
+            android:entries="@array/wake_peek_entries"
+            android:entryValues="@array/wake_peek_values"
+            android:key="wakePeekMinutes"
+            android:title="Waking it outside active hours"
+            app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
-    <PreferenceCategory android:title="Android Settings">
+    <PreferenceCategory android:title="Device">
+        <ListPreference
+            android:defaultValue="on"
+            android:entries="@array/back_led_entries"
+            android:entryValues="@array/back_led_values"
+            android:key="backLed"
+            android:title="Back LED"
+            app:useSimpleSummaryProvider="true" />
         <Preference
             android:defaultValue=""
             android:key="androidSettings"
             android:title="Launch Android Settings" />
+        <ListPreference
+            android:defaultValue="2"
+            android:entries="@array/settings_return_entries"
+            android:entryValues="@array/settings_return_values"
+            android:key="settingsReturnMinutes"
+            android:title="Return from Android Settings"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="settingsLock"
+            android:title="Lock access to these settings?" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="Interactions">
         <Preference
             android:key="interactions"
             android:selectable="false"
-            android:summary="⬆️ Open Settings\n🆗 Play/Pause\n⬅️ Previous Image\n➡️ Next Image\n👇 Open Settings (swipe)\n✋ Photo details (long press, native mode)" />
+            android:summary="👇 Swipe down: open these settings\n👈 Tap left: previous photo\n⏯ Tap middle: pause / play\n👉 Tap right: next photo\n✋ Long press: photo details (native)\nRemote: ⬆️ settings, 🆗 pause, ⬅️ ➡️ previous / next" />
     </PreferenceCategory>
 
     <Preference

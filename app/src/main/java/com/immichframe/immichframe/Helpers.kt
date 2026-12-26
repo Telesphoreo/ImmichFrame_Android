@@ -19,13 +19,14 @@ import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 object Helpers {
-    private val settingsReturnHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var pendingSettingsReturn: Runnable? = null
+    private const val SETTINGS_RETURN_REQUEST = 7302
 
     /**
-     * Opens a system settings screen, e.g. Wi-Fi. On Android 9 and below (no way back for a
-     * frame without a launcher) the frame comes back to the front after 2 minutes. From
-     * immichFrame/ImmichFrame_Android#86 by Carey Metcalfe.
+     * Opens a system settings screen, e.g. Wi-Fi. Frames usually have no Back or Home button, so
+     * the frame comes back to the front by itself after the minutes set in "Return from Android
+     * settings" (0 = never). Uses an alarm, which may bring an app forward from the background
+     * on any Android version, where a plain startActivity would be blocked since Android 10.
+     * Based on immichFrame/ImmichFrame_Android#86 by Carey Metcalfe.
      */
     fun openSystemSettings(activity: android.app.Activity, action: String) {
         try {
@@ -34,24 +35,39 @@ object Helpers {
             android.widget.Toast.makeText(activity, "Settings are not available on this device", android.widget.Toast.LENGTH_LONG).show()
             return
         }
-        if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.P) {
-            android.widget.Toast.makeText(activity, "Returning to app in 2 minutes…", android.widget.Toast.LENGTH_LONG).show()
-            val appContext = activity.applicationContext
-            cancelPendingSettingsReturn()
-            pendingSettingsReturn = Runnable {
-                pendingSettingsReturn = null
-                appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)?.let {
-                    it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    appContext.startActivity(it)
-                }
-            }.also { settingsReturnHandler.postDelayed(it, 2 * 60 * 1000L) }
+        val minutes = androidx.preference.PreferenceManager.getDefaultSharedPreferences(activity)
+            .getString("settingsReturnMinutes", "2")?.toLongOrNull() ?: 2L
+        cancelPendingSettingsReturn(activity)
+        if (minutes <= 0) return
+        android.widget.Toast.makeText(
+            activity,
+            "Returning to the frame in $minutes minute${if (minutes == 1L) "" else "s"}",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+        val alarms = activity.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        val at = android.os.SystemClock.elapsedRealtime() + minutes * 60_000L
+        try {
+            alarms.setExactAndAllowWhileIdle(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, settingsReturnIntent(activity))
+        } catch (_: SecurityException) {
+            // Exact alarms not allowed: an inexact one can arrive a minute or two late
+            alarms.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, settingsReturnIntent(activity))
         }
     }
 
     /** Call when the user is back in the app, so a pending auto-return doesn't fire later. */
-    fun cancelPendingSettingsReturn() {
-        pendingSettingsReturn?.let(settingsReturnHandler::removeCallbacks)
-        pendingSettingsReturn = null
+    fun cancelPendingSettingsReturn(context: Context) {
+        val alarms = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        alarms.cancel(settingsReturnIntent(context))
+    }
+
+    private fun settingsReturnIntent(context: Context): android.app.PendingIntent {
+        val intent = android.content.Intent(context, MainActivity::class.java).addFlags(
+            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+        )
+        return android.app.PendingIntent.getActivity(
+            context.applicationContext, SETTINGS_RETURN_REQUEST, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     fun cssFontSizeToSp(cssSize: String?, context: Context, baseFontSizePx: Float = 16f): Float {

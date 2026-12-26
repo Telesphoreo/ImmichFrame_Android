@@ -5,6 +5,14 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Exact wake-up at the start of Active Times. USE_EXACT_ALARM is granted automatically on
+         Android 13+ (an app-store-restricted permission, fine for a sideloaded frame); before
+         that, SCHEDULE_EXACT_ALARM is granted at install. Without these the wake can be up to
+         an hour late. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
 
     <uses-feature
         android:name="android.hardware.touchscreen"

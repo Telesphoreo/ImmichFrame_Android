@@ -24,19 +24,26 @@ class SettingsFragment : PreferenceFragmentCompat() {
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.settings_view, rootKey)
         val chkUseWebView = findPreference<SwitchPreferenceCompat>("useWebView")
-        val chkBlurredBackground = findPreference<SwitchPreferenceCompat>("blurredBackground")
-        val chkShowCurrentDate = findPreference<SwitchPreferenceCompat>("showCurrentDate")
-        // Options that only apply to the native (non-WebView) frame
+        // Sections that only apply to the native (non-WebView) frame
         val nativeOnly = listOfNotNull(
-            chkBlurredBackground,
-            chkShowCurrentDate,
-            findPreference<Preference>("clockScale"),
-            findPreference<Preference>("infoScale"),
-            findPreference<Preference>("adaptiveColor"),
-            findPreference<Preference>("readabilityShading"),
-            findPreference<Preference>("burnInProtection"),
+            findPreference<Preference>("whatsShown"),
+            findPreference<Preference>("appearance"),
         )
+        // "Photos only" overrides the individual switches, so grey them out while it's on
+        val visibilityKeys = listOf(
+            "showClockLocal", "showCurrentDate", "showWeatherLocal", "showPhotoDateLocal",
+            "showLocationLocal", "showPeopleLocal", "showDescriptionLocal", "showTagsLocal", "showAlbumLocal",
+        )
+        fun updatePhotosOnly(on: Boolean) =
+            visibilityKeys.forEach { findPreference<Preference>(it)?.isEnabled = !on }
+        val photosOnly = findPreference<SwitchPreferenceCompat>("photosOnly")
+        updatePhotosOnly(photosOnly?.isChecked == true)
+        photosOnly?.setOnPreferenceChangeListener { _, value ->
+            updatePhotosOnly(value as Boolean)
+            true
+        }
         val chkActiveTimes = findPreference<SwitchPreferenceCompat>("activeTimes")
+        val wakePeek = findPreference<Preference>("wakePeekMinutes")
         val editActiveSchedule = findPreference<Preference>("active_schedule_edit")
         val adminActiveSchedule = findPreference<Preference>("active_schedule_admin")
 
@@ -53,6 +60,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         val activeTimes = chkActiveTimes?.isChecked ?: false
         editActiveSchedule?.isVisible = activeTimes
         adminActiveSchedule?.isVisible = activeTimes
+        wakePeek?.isVisible = activeTimes
         updateAdminSummary(adminActiveSchedule)
         updateScheduleSummary(editActiveSchedule)
 
@@ -66,6 +74,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
             val value = newValue as Boolean
             editActiveSchedule?.isVisible = value
             adminActiveSchedule?.isVisible = value
+            wakePeek?.isVisible = value
             true
         }
         editActiveSchedule?.setOnPreferenceClickListener {
@@ -149,7 +158,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
     override fun onResume() {
         super.onResume()
-        Helpers.cancelPendingSettingsReturn()
+        Helpers.cancelPendingSettingsReturn(requireContext())
         updateAdminSummary(findPreference("active_schedule_admin"))
         updateScheduleSummary(findPreference("active_schedule_edit"))
     }

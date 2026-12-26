@@ -52,6 +52,7 @@ data class LocalFrameConfig(
     val readabilityShading: Boolean,
     /** "off", "shift" (drift overlays a few px) or "move" (drift + alternate top/bottom). */
     val burnInProtection: String,
+    val visibility: LocalVisibility,
     val clientId: String,
 ) {
     companion object {
@@ -72,6 +73,17 @@ data class LocalFrameConfig(
                 adaptiveColor = prefs.getBoolean("adaptiveColor", true),
                 readabilityShading = prefs.getBoolean("readabilityShading", true),
                 burnInProtection = prefs.getString("burnInProtection", "shift") ?: "shift",
+                visibility = LocalVisibility(
+                    photosOnly = prefs.getBoolean("photosOnly", false),
+                    clock = prefs.getBoolean("showClockLocal", true),
+                    weather = prefs.getBoolean("showWeatherLocal", true),
+                    photoDate = prefs.getBoolean("showPhotoDateLocal", true),
+                    location = prefs.getBoolean("showLocationLocal", true),
+                    description = prefs.getBoolean("showDescriptionLocal", true),
+                    people = prefs.getBoolean("showPeopleLocal", true),
+                    tags = prefs.getBoolean("showTagsLocal", true),
+                    album = prefs.getBoolean("showAlbumLocal", true),
+                ),
                 clientId = clientId,
             )
         }
@@ -251,7 +263,7 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
                 val dto = api.service.config(config.clientId)
                 withContext(Dispatchers.IO) { offline.saveSettings(dto) }
                 _status.value = FrameStatus.Ready
-                return FrameSettings(dto)
+                return FrameSettings(dto, config.visibility)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -264,7 +276,7 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
                 if (cached != null) {
                     Log.w(TAG, "Server unreachable at start, using saved settings: ${e.message}")
                     _status.value = FrameStatus.Offline
-                    return FrameSettings(cached)
+                    return FrameSettings(cached, config.visibility)
                 }
                 _status.value = FrameStatus.Error(describe(e, "Can't reach the ImmichFrame server"))
                 waitOrWake(if (attempt < 12) 5_000 else 30_000)
@@ -284,7 +296,7 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
                 try {
                     val dto = api.service.config(config.clientId)
                     withContext(Dispatchers.IO) { offline.saveSettings(dto) }
-                    val fresh = FrameSettings(dto)
+                    val fresh = FrameSettings(dto, config.visibility)
                     val current = _settings.value
                     if (current == null || current.signature != fresh.signature) {
                         _settings.value = fresh
@@ -300,7 +312,8 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
 
     private fun startWeather(settings: FrameSettings) {
         weatherJob?.cancel()
-        if (!settings.showClock) return
+        _weather.value = null
+        if (!settings.showClock || !settings.showWeather) return
         weatherJob = scope.launch {
             while (isActive) {
                 var ok = true

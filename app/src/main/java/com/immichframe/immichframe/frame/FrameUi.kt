@@ -818,7 +818,7 @@ private fun ClockOverlay(
             ),
             softWrap = false,
         )
-        val w = weather
+        val w = weather?.takeIf { settings.showWeather }
         if (w != null) {
             val weatherStyle = frameTextStyle(
                 m, m.clockDp(m.clockWeather.first), m.clockDp(m.clockWeather.second),

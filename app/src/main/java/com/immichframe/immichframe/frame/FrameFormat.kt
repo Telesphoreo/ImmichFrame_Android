@@ -15,21 +15,40 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
-/** Server settings with the same defaults the web client falls back to. */
-class FrameSettings(dto: ClientSettingsDto) {
+/**
+ * What the user has switched off on this frame ("What's shown"). These only hide things: the
+ * server still decides what's available. [photosOnly] hides every overlay.
+ */
+data class LocalVisibility(
+    val photosOnly: Boolean = false,
+    val clock: Boolean = true,
+    val weather: Boolean = true,
+    val photoDate: Boolean = true,
+    val location: Boolean = true,
+    val description: Boolean = true,
+    val people: Boolean = true,
+    val tags: Boolean = true,
+    val album: Boolean = true,
+)
+
+/** Server settings with the same defaults the web client falls back to, minus local hides. */
+class FrameSettings(dto: ClientSettingsDto, local: LocalVisibility = LocalVisibility()) {
+    private val shown = !local.photosOnly
     val intervalSeconds: Double = (dto.interval ?: 45.0).coerceAtLeast(1.0)
     val transitionSeconds: Double = (dto.transitionDuration ?: 1.0).coerceAtLeast(0.0)
-    val showClock = dto.showClock ?: true
+    val showClock = shown && local.clock && (dto.showClock ?: true)
+    /** The web always shows weather when the server has it; this frame can turn it off. */
+    val showWeather = shown && local.weather
     val clockFormat = dto.clockFormat?.takeIf { it.isNotBlank() } ?: "HH:mm:ss"
     val clockDateFormat = dto.clockDateFormat?.takeIf { it.isNotBlank() } ?: "eee, MMM d"
-    val showProgressBar = dto.showProgressBar ?: false
-    val showPhotoDate = dto.showPhotoDate ?: true
+    val showProgressBar = shown && (dto.showProgressBar ?: false)
+    val showPhotoDate = shown && local.photoDate && (dto.showPhotoDate ?: true)
     val photoDateFormat = dto.photoDateFormat?.takeIf { it.isNotBlank() } ?: "dd.MM.yyyy"
-    val showImageDesc = dto.showImageDesc ?: true
-    val showPeopleDesc = dto.showPeopleDesc ?: true
-    val showTagsDesc = dto.showTagsDesc ?: true
-    val showAlbumName = dto.showAlbumName ?: true
-    val showImageLocation = dto.showImageLocation ?: true
+    val showImageDesc = shown && local.description && (dto.showImageDesc ?: true)
+    val showPeopleDesc = shown && local.people && (dto.showPeopleDesc ?: true)
+    val showTagsDesc = shown && local.tags && (dto.showTagsDesc ?: true)
+    val showAlbumName = shown && local.album && (dto.showAlbumName ?: true)
+    val showImageLocation = shown && local.location && (dto.showImageLocation ?: true)
     val imageLocationFormat = dto.imageLocationFormat?.takeIf { it.isNotBlank() } ?: "City,State,Country"
     val primaryColor: Int = parseCssColor(dto.primaryColor) ?: 0xFFF5DEB3.toInt()
     val secondaryColor: Int = parseCssColor(dto.secondaryColor) ?: 0xFF000000.toInt()

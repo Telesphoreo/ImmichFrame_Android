@@ -3,6 +3,32 @@
     <string name="device_admin_description">Allows ImmichFrame to turn off the screen and let the
         device sleep during inactive hours defined in the Active Schedule.</string>
     <string name="active_schedule_always">Always active — tap to add rules</string>
+    <string-array name="wake_peek_entries">
+        <item>Show photos for 1 minute, then sleep again</item>
+        <item>Show photos for 5 minutes, then sleep again</item>
+        <item>Show photos for 15 minutes, then sleep again</item>
+        <item>Show photos for 1 hour, then sleep again</item>
+    </string-array>
+    <string-array name="wake_peek_values">
+        <item>1</item>
+        <item>5</item>
+        <item>15</item>
+        <item>60</item>
+    </string-array>
+    <string-array name="settings_return_entries">
+        <item>Never (needs a Back or Home button)</item>
+        <item>After 1 minute</item>
+        <item>After 2 minutes</item>
+        <item>After 5 minutes</item>
+        <item>After 10 minutes</item>
+    </string-array>
+    <string-array name="settings_return_values">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+        <item>5</item>
+        <item>10</item>
+    </string-array>
     <string-array name="burn_in_entries">
         <item>Off</item>
         <item>Gently drift the clock and photo info</item>

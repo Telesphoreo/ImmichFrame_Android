@@ -62,6 +62,13 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var isFrameInactive: Boolean? = null
     private var isManualOverride = false
+    /** Woken by RPC /on during off hours: stays on until /off or the schedule next changes. */
+    private var isRemoteOverride = false
+    private var lastScheduleActive: Boolean? = null
+    /** When the frame last put itself to sleep, to tell our own re-wake from a user's. */
+    private var lastSelfSleepAt = 0L
+    private var isInForeground = false
+    private val endPeekRunnable = Runnable { endPeek() }
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -121,7 +128,7 @@ class MainActivity : AppCompatActivity() {
         onNetworkChanged(false)
 
         rcpServer = RpcHttpServer(
-            onFrameActiveCommand = { active -> runOnUiThread { setFrameActive(active) } },
+            onFrameActiveCommand = { active -> runOnUiThread { remoteSetActive(active) } },
             onNextCommand = { runOnUiThread { nextAction() } },
             onPreviousCommand = { runOnUiThread { previousAction() } },
             onPauseCommand = { runOnUiThread { pauseAction() } },
@@ -401,6 +408,16 @@ class MainActivity : AppCompatActivity() {
         val schedule = Helpers.parseActiveSchedule(prefs.getString("activeSchedule", null))
         val shouldBeActive = Helpers.isActiveNow(schedule, Calendar.getInstance())
 
+        // A remote /on holds until the schedule itself next changes (or /off)
+        if (isRemoteOverride) {
+            if (lastScheduleActive == null || lastScheduleActive == shouldBeActive) {
+                lastScheduleActive = shouldBeActive
+                return
+            }
+            isRemoteOverride = false
+        }
+        lastScheduleActive = shouldBeActive
+
         if (shouldBeActive && isFrameInactive != false) {
             setFrameActive(true)
         } else if (!shouldBeActive) {
@@ -464,17 +481,25 @@ class MainActivity : AppCompatActivity() {
             lp.screenBrightness = 0f
             window.attributes = lp
             // Stop forcing the screen to stay on and allow it to power off
+            // Clear the wake flags too: a FLAG_TURN_SCREEN_ON left on the window turns the
+            // screen straight back on when the activity next becomes visible (e.g. returning
+            // from settings), which kept the frame awake all night.
+            @Suppress("DEPRECATION")
             window.clearFlags(
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                         or WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                        or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        or WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 setShowWhenLocked(false)
                 setTurnScreenOn(false)
             }
+            handler.removeCallbacks(endPeekRunnable)
             // Wake the device back up at the next scheduled active time
             scheduleWakeAlarm()
             // Actively turn the screen off and sleep the device (requires device admin)
+            lastSelfSleepAt = android.os.SystemClock.elapsedRealtime()
             lockDeviceIfPossible()
         }
     }
@@ -483,9 +508,71 @@ class MainActivity : AppCompatActivity() {
         // Manual power-button override: when the schedule has put the frame to sleep and the
         // user turns the screen on, temporarily show the frame without forcing it to stay on.
         if (isFrameInactive == true && !isManualOverride) {
+            // The screen came on inside active hours (e.g. the morning wake alarm): resume
+            // the frame properly rather than starting a temporary peek
+            val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+            val schedule = Helpers.parseActiveSchedule(prefs.getString("activeSchedule", null))
+            if (!prefs.getBoolean("activeTimes", false) || Helpers.isActiveNow(schedule, Calendar.getInstance())) {
+                setFrameActive(true)
+                return
+            }
+            // Right after the frame put itself to sleep, a screen-on is our own window waking
+            // back up, not a person: go back to sleep instead of starting a peek.
+            if (android.os.SystemClock.elapsedRealtime() - lastSelfSleepAt < SELF_WAKE_GRACE_MS) {
+                Log.i("MainActivity", "Screen came back on right after sleeping; sleeping again")
+                handler.postDelayed({ if (isFrameInactive == true && !isManualOverride) lockDeviceIfPossible() }, 500)
+                return
+            }
             isManualOverride = true
             showFrameTemporarily()
+            // Don't rely on the system screen timeout: frames often set it to "never"
+            handler.removeCallbacks(endPeekRunnable)
+            handler.postDelayed(endPeekRunnable, peekDurationMs())
         }
+    }
+
+    private fun peekDurationMs(): Long {
+        val minutes = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+            .getString("wakePeekMinutes", "5")?.toLongOrNull() ?: 5L
+        return minutes.coerceIn(1, 120) * 60_000L
+    }
+
+    /** A power-button peek during off hours is over: back to the schedule. */
+    private fun endPeek() {
+        if (!isManualOverride) return
+        // Someone is in settings: wait until they're back on the frame
+        if (!isInForeground) {
+            handler.postDelayed(endPeekRunnable, 60_000L)
+            return
+        }
+        isManualOverride = false
+        val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+        val activeTimes = prefs.getBoolean("activeTimes", false)
+        val schedule = Helpers.parseActiveSchedule(prefs.getString("activeSchedule", null))
+        val shouldBeActive = !activeTimes || Helpers.isActiveNow(schedule, Calendar.getInstance())
+        setFrameActive(shouldBeActive)
+    }
+
+    /**
+     * RPC /on and /off. During off hours, /on keeps the frame on until /off or the schedule's
+     * next change, instead of the schedule putting it straight back to sleep.
+     */
+    private fun remoteSetActive(active: Boolean) {
+        handler.removeCallbacks(endPeekRunnable)
+        isManualOverride = false
+        if (!active) {
+            isRemoteOverride = false
+            setFrameActive(false)
+            return
+        }
+        val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+        if (prefs.getBoolean("activeTimes", false)) {
+            val schedule = Helpers.parseActiveSchedule(prefs.getString("activeSchedule", null))
+            val scheduledOn = Helpers.isActiveNow(schedule, Calendar.getInstance())
+            isRemoteOverride = !scheduledOn
+            lastScheduleActive = scheduledOn
+        }
+        setFrameActive(true)
     }
 
     private fun onScreenTurnedOff() {
@@ -494,6 +581,7 @@ class MainActivity : AppCompatActivity() {
         // Active Times or a new active period may have started while they were viewing.
         if (isManualOverride) {
             isManualOverride = false
+            handler.removeCallbacks(endPeekRunnable)
             val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
             val activeTimes = prefs.getBoolean("activeTimes", false)
             val schedule = Helpers.parseActiveSchedule(prefs.getString("activeSchedule", null))
@@ -611,10 +699,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        isInForeground = false
+    }
+
     override fun onResume() {
         super.onResume()
+        isInForeground = true
         hideSystemUI()
-        Helpers.cancelPendingSettingsReturn()
+        Helpers.cancelPendingSettingsReturn(this)
         // The power key toggles the LED behind our back; put it back how the user wants it
         if (isFrameInactive == false) BackLed.applyForActiveFrame(this)
         // Re-evaluate the schedule whenever the activity returns to the foreground. This is
@@ -646,5 +740,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         // Give the Wi-Fi time to connect (after boot) or reconnect (after a blip) first
         private const val NO_CONNECTION_PROMPT_DELAY_MS = 10_000L
+        private const val SELF_WAKE_GRACE_MS = 2_000L
     }
 }
