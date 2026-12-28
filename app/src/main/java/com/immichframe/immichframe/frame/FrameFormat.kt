@@ -40,6 +40,10 @@ class FrameSettings(dto: ClientSettingsDto, local: LocalVisibility = LocalVisibi
     /** The web always shows weather when the server has it; this frame can turn it off. */
     val showWeather = shown && local.weather
     val clockFormat = dto.clockFormat?.takeIf { it.isNotBlank() } ?: "HH:mm:ss"
+
+    /** [clockFormat] as the device wants it: turned to 12-hour unless Android uses 24-hour time. */
+    fun clockFormat(use24Hour: Boolean): String =
+        if (use24Hour) clockFormat else FrameFormat.to12Hour(clockFormat)
     val clockDateFormat = dto.clockDateFormat?.takeIf { it.isNotBlank() } ?: "eee, MMM d"
     val showProgressBar = shown && (dto.showProgressBar ?: false)
     val showPhotoDate = shown && local.photoDate && (dto.showPhotoDate ?: true)
@@ -163,6 +167,51 @@ object FrameFormat {
     }
 
     private val formatterCache = HashMap<Pair<String, Locale>, DateFnsFormatter>()
+
+    /**
+     * Turns a 24-hour date-fns pattern into a 12-hour one, for a device set to 12-hour time:
+     * "HH:mm" becomes "h:mm a". Hours (H, k) become h and an am/pm marker is added unless the
+     * pattern has one. Quoted text is left alone; patterns without 24-hour fields come back as-is.
+     */
+    fun to12Hour(pattern: String): String {
+        val out = StringBuilder()
+        var changed = false
+        var hasMarker = false
+        var i = 0
+        while (i < pattern.length) {
+            val c = pattern[i]
+            if (c == '\'') {
+                // Copy a quoted literal through unchanged; '' is an escaped quote
+                val start = i++
+                while (i < pattern.length) {
+                    if (pattern[i] == '\'') {
+                        if (i + 1 < pattern.length && pattern[i + 1] == '\'') {
+                            i += 2; continue
+                        }
+                        i++; break
+                    }
+                    i++
+                }
+                out.append(pattern, start, i)
+                continue
+            }
+            var j = i
+            while (j < pattern.length && pattern[j] == c) j++
+            when (c) {
+                'H', 'k' -> {
+                    out.append('h'); changed = true
+                }
+                'a', 'b', 'B' -> {
+                    out.append(pattern, i, j); hasMarker = true
+                }
+                else -> out.append(pattern, i, j)
+            }
+            i = j
+        }
+        if (!changed) return pattern
+        if (!hasMarker) out.append(" a")
+        return out.toString()
+    }
 
     /** Formats with a date-fns pattern, as the web client does. */
     fun format(time: ZonedDateTime, pattern: String, locale: Locale): String {

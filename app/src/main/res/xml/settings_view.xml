@@ -12,14 +12,8 @@
             android:defaultValue=""
             android:key="authSecret"
             android:title="Authorization Secret" />
-        <SwitchPreferenceCompat
-            android:defaultValue="true"
-            android:key="useWebView"
-            android:summary="Show the server's web page instead of the native frame. Only needed for custom CSS."
-            android:title="Use WebView?" />
     </PreferenceCategory>
 
-    <!-- Native frame only; hidden in WebView mode -->
     <PreferenceCategory
         android:key="whatsShown"
         android:title="What's Shown">
@@ -70,7 +64,6 @@
             android:summary="These can only hide things. Items the server's settings turn off stay off." />
     </PreferenceCategory>
 
-    <!-- Native frame only; hidden in WebView mode -->
     <PreferenceCategory
         android:key="appearance"
         android:title="Appearance">
@@ -187,7 +180,7 @@
         <Preference
             android:key="interactions"
             android:selectable="false"
-            android:summary="👇 Swipe down: open these settings\n👈 Tap left: previous photo\n⏯ Tap middle: pause / play\n👉 Tap right: next photo\n✋ Long press: photo details (native)\nRemote: ⬆️ settings, 🆗 pause, ⬅️ ➡️ previous / next" />
+            android:summary="👇 Swipe down: open these settings\n👈 Tap left: previous photo\n⏯ Tap middle: pause / play\n👉 Tap right: next photo\n✋ Long press: photo details\nRemote: ⬆️ settings, 🆗 pause, ⬅️ ➡️ previous / next" />
     </PreferenceCategory>
 
     <Preference

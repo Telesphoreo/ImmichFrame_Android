@@ -1,13 +1,18 @@
 package com.immichframe.immichframe.frame
 
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.RectF
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
+import android.text.format.DateFormat
 import android.util.Log
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
@@ -181,6 +186,20 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
     val paused: StateFlow<Boolean> = _paused.asStateFlow()
     private val _timer = MutableStateFlow<SlideTimer?>(null)
     val timer: StateFlow<SlideTimer?> = _timer.asStateFlow()
+    private val _use24Hour = MutableStateFlow(DateFormat.is24HourFormat(context))
+    /** Android's "Use 24-hour format" setting, kept current so the clock switches right away. */
+    val use24Hour: StateFlow<Boolean> = _use24Hour.asStateFlow()
+    private val timeFormatObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            _use24Hour.value = DateFormat.is24HourFormat(context)
+        }
+    }
+
+    init {
+        context.contentResolver.registerContentObserver(
+            Settings.System.getUriFor(Settings.System.TIME_12_24), false, timeFormatObserver,
+        )
+    }
 
     private val backlog = ArrayDeque<AssetDto>()
     private val history = ArrayList<AssetDto>()
@@ -222,6 +241,7 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
     }
 
     fun stop() {
+        context.contentResolver.unregisterContentObserver(timeFormatObserver)
         scope.cancel()
         prefetch = null
     }

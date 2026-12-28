@@ -25,12 +25,6 @@ import java.util.Locale
 class SettingsFragment : PreferenceFragmentCompat() {
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.settings_view, rootKey)
-        val chkUseWebView = findPreference<SwitchPreferenceCompat>("useWebView")
-        // Sections that only apply to the native (non-WebView) frame
-        val nativeOnly = listOfNotNull(
-            findPreference<Preference>("whatsShown"),
-            findPreference<Preference>("appearance"),
-        )
         // "Photos only" overrides the individual switches, so grey them out while it's on
         val visibilityKeys = listOf(
             "showClockLocal", "showCurrentDate", "showWeatherLocal", "showPhotoDateLocal",
@@ -57,8 +51,6 @@ class SettingsFragment : PreferenceFragmentCompat() {
         }
 
         // Update visibility based on switches
-        val useWebView = chkUseWebView?.isChecked ?: false
-        nativeOnly.forEach { it.isVisible = !useWebView }
         val activeTimes = chkActiveTimes?.isChecked ?: false
         editActiveSchedule?.isVisible = activeTimes
         adminActiveSchedule?.isVisible = activeTimes
@@ -67,11 +59,6 @@ class SettingsFragment : PreferenceFragmentCompat() {
         updateScheduleSummary(editActiveSchedule)
 
         // React to changes
-        chkUseWebView?.setOnPreferenceChangeListener { _, newValue ->
-            val value = newValue as Boolean
-            nativeOnly.forEach { it.isVisible = !value }
-            true
-        }
         chkActiveTimes?.setOnPreferenceChangeListener { _, newValue ->
             val value = newValue as Boolean
             editActiveSchedule?.isVisible = value

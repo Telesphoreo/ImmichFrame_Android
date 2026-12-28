@@ -1,6 +1,5 @@
 package com.immichframe.immichframe
 
-import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.KeyguardManager
 import android.app.PendingIntent
@@ -9,7 +8,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,7 +19,6 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.webkit.WebView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
@@ -31,7 +28,6 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import java.util.Calendar
 import kotlinx.coroutines.*
 import androidx.lifecycle.lifecycleScope
-import androidx.core.net.toUri
 import androidx.core.view.isVisible
 import androidx.compose.ui.platform.ComposeView
 import com.immichframe.immichframe.frame.FrameController
@@ -40,14 +36,11 @@ import com.immichframe.immichframe.frame.LocalFrameConfig
 import com.immichframe.immichframe.frame.TapZone
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var webView: WebView
     private lateinit var frameView: ComposeView
     private lateinit var dimOverlay: View
     private lateinit var swipeRefreshLayout: View
     private lateinit var rcpServer: RpcHttpServer
-    private var useWebView = true
     private var frameController: FrameController? = null
-    private var webRecovery: WebViewRecovery? = null
     private lateinit var networkMonitor: NetworkMonitor
     private lateinit var noConnectionPrompt: View
     private val showNoConnectionPrompt = Runnable { noConnectionPrompt.visibility = View.VISIBLE }
@@ -128,12 +121,10 @@ class MainActivity : AppCompatActivity() {
             .remove("dimStartMinute")
             .remove("dimEndHour")
             .remove("dimEndMinute")
+            // The WebView frame was removed; the native frame is all there is now
+            .remove("useWebView")
             .apply()
 
-        webView = findViewById(R.id.webView)
-        webView.setBackgroundColor(Color.BLACK)
-        webView.webViewClient = WebViewRecovery.guardClient(::recreateWebView)
-        webView.loadUrl("about:blank")
         frameView = findViewById(R.id.frameView)
         dimOverlay = findViewById(R.id.dimOverlay)
         swipeRefreshLayout = findViewById(R.id.swipeRefreshLayout)
@@ -184,14 +175,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     private fun loadSettings() {
         val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
         // Apply the LED choice right away (e.g. just changed in settings), not at the next wake
         if (isFrameInactive == false || isManualOverride) BackLed.applyForActiveFrame(this)
-        var savedUrl = prefs.getString("webview_url", "") ?: ""
-        useWebView = prefs.getBoolean("useWebView", true)
-        val authSecret = prefs.getString("authSecret", "") ?: ""
+        val savedUrl = prefs.getString("webview_url", "") ?: ""
         val settingsLock = prefs.getBoolean("settingsLock", false)
         val activeTimes = prefs.getBoolean("activeTimes", false)
 
@@ -200,8 +188,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        webView.visibility = if (useWebView) View.VISIBLE else View.GONE
-        frameView.visibility = if (useWebView) View.GONE else View.VISIBLE
         swipeRefreshLayout.isEnabled = !settingsLock
         stopNativeFrame()
 
@@ -214,32 +200,7 @@ class MainActivity : AppCompatActivity() {
                 setFrameActive(true)
             }
         }
-        if (useWebView) {
-            savedUrl = if (authSecret.isNotEmpty()) {
-                savedUrl.toUri()
-                    .buildUpon()
-                    .appendQueryParameter("authsecret", authSecret)
-                    .build()
-                    .toString()
-            } else {
-                savedUrl
-            }
-            val pageUrl = savedUrl
-            webRecovery?.stop()
-            webRecovery = WebViewRecovery(
-                webView = webView,
-                scope = lifecycleScope,
-                url = { pageUrl },
-                isSuspended = { isFrameInactive == true && !isManualOverride },
-                onRendererGone = ::recreateWebView,
-            ).also { it.start() }
-        } else {
-            webRecovery?.stop()
-            webRecovery = null
-            webView.webViewClient = WebViewRecovery.guardClient(::recreateWebView)
-            webView.loadUrl("about:blank")
-            startNativeFrame()
-        }
+        startNativeFrame()
     }
 
     private fun startNativeFrame() {
@@ -265,34 +226,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * The WebView's renderer crashed or was killed (e.g. low memory or a WebView update). A dead
-     * WebView can't be reused, so swap in a fresh one at the same spot and reload the frame.
-     */
-    private fun recreateWebView() {
-        if (isDestroyed) return
-        webRecovery?.stop()
-        webRecovery = null
-        val old = webView
-        val parent = old.parent as? android.view.ViewGroup ?: return
-        val index = parent.indexOfChild(old)
-        val params = old.layoutParams
-        parent.removeView(old)
-        try {
-            old.destroy()
-        } catch (_: Exception) {
-        }
-        webView = WebView(this).apply {
-            id = R.id.webView
-            setBackgroundColor(Color.BLACK)
-            visibility = old.visibility
-            webViewClient = WebViewRecovery.guardClient(::recreateWebView)
-        }
-        parent.addView(webView, index, params)
-        // Native mode only keeps the WebView idle, so the slideshow carries on untouched
-        if (useWebView) loadSettings() else webView.loadUrl("about:blank")
-    }
-
-    /**
      * Network came or went. Connected: retry the server right away instead of waiting out a
      * backoff, and hide the prompt. Gone for 10s: offer the Wi-Fi settings (the delay lets the
      * Wi-Fi connect after boot, or reconnect after a blip, without flashing the prompt).
@@ -302,7 +235,6 @@ class MainActivity : AppCompatActivity() {
         if (connected) {
             noConnectionPrompt.visibility = View.GONE
             frameController?.onNetworkAvailable()
-            webRecovery?.checkNow()
         } else {
             handler.postDelayed(showNoConnectionPrompt, NO_CONNECTION_PROMPT_DELAY_MS)
         }
@@ -339,36 +271,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun previousAction() {
-        if (useWebView) {
-            // Simulate a key press
-            webView.requestFocus()
-            val event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT)
-            dispatchKeyEvent(event)
-        } else {
-            frameController?.previous()
-        }
+        frameController?.previous()
     }
 
     private fun nextAction() {
-        if (useWebView) {
-            // Simulate a key press
-            webView.requestFocus()
-            val event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT)
-            dispatchKeyEvent(event)
-        } else {
-            frameController?.next()
-        }
+        frameController?.next()
     }
 
     private fun pauseAction() {
-        if (useWebView) {
-            // Simulate a key press
-            webView.requestFocus()
-            val event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE)
-            dispatchKeyEvent(event)
-        } else {
-            frameController?.togglePause()
-        }
+        frameController?.togglePause()
     }
 
     private fun settingsAction() {
@@ -406,22 +317,20 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
             }
-            if (!useWebView) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        previousAction()
-                        return true
-                    }
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    previousAction()
+                    return true
+                }
 
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        nextAction()
-                        return true
-                    }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    nextAction()
+                    return true
+                }
 
-                    KeyEvent.KEYCODE_SPACE -> {
-                        pauseAction()
-                        return true
-                    }
+                KeyEvent.KEYCODE_SPACE -> {
+                    pauseAction()
+                    return true
                 }
             }
         }
@@ -518,9 +427,6 @@ class MainActivity : AppCompatActivity() {
             BackLed.applyForSleepingFrame(this)
             // Stop refreshing content while inactive
             stopNativeFrame()
-            if (useWebView) {
-                webView.loadUrl("about:blank")
-            }
             dimOverlay.apply {
                 visibility = View.VISIBLE
                 alpha = 0.99f
@@ -789,7 +695,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         rcpServer.stop()
         stopNativeFrame()
-        webRecovery?.stop()
         networkMonitor.stop()
         unregisterReceiver(screenStateReceiver)
         handler.removeCallbacksAndMessages(null)

@@ -663,6 +663,7 @@ private fun Modifier.cornerShade(alpha: Float, fromStart: Boolean, fromTop: Bool
 @Composable
 private fun AppointmentsOverlay(controller: FrameController, settings: FrameSettings, m: FrameMetrics, accent: Color) {
     val appointments by controller.appointments.collectAsState()
+    val use24Hour by controller.use24Hour.collectAsState()
     if (appointments.isEmpty()) return
     val small = frameTextStyle(m, m.clockDp(0.75f), m.clockDp(1f), FontWeight.Normal, accent, null)
         .copy(textAlign = TextAlign.Start)
@@ -684,7 +685,7 @@ private fun AppointmentsOverlay(controller: FrameController, settings: FrameSett
                     .background(Color(0xE64B5563), RoundedCornerShape(m.clockDp(0.375f)))
                     .padding(m.clockDp(0.75f)),
             ) {
-                BasicText(appointmentTimes(a, settings), style = small)
+                BasicText(appointmentTimes(a, settings, use24Hour), style = small)
                 a.summary?.let { BasicText(it, style = body) }
                 a.description?.takeIf { it.isNotBlank() }?.let { BasicText(it, style = light) }
             }
@@ -693,11 +694,12 @@ private fun AppointmentsOverlay(controller: FrameController, settings: FrameSett
 }
 
 /** Same rule as the web: times only for same-day events, otherwise date and time. */
-private fun appointmentTimes(a: AppointmentDto, settings: FrameSettings): String {
+private fun appointmentTimes(a: AppointmentDto, settings: FrameSettings, use24Hour: Boolean): String {
     val start = FrameFormat.parseExifDate(a.startTime) ?: return ""
     val end = FrameFormat.parseExifDate(a.endTime) ?: start
-    val pattern = if (start.dayOfMonth == end.dayOfMonth) settings.clockFormat
-    else settings.clockDateFormat + " " + settings.clockFormat
+    val time = settings.clockFormat(use24Hour)
+    val pattern = if (start.dayOfMonth == end.dayOfMonth) time
+    else settings.clockDateFormat + " " + time
     return FrameFormat.format(start, pattern, settings.locale) + " - " +
             FrameFormat.format(end, pattern, settings.locale)
 }
@@ -772,6 +774,8 @@ private fun ClockOverlay(
 ) {
     val weather by controller.weather.collectAsState()
     val weatherIcon by controller.weatherIcon.collectAsState()
+    val use24Hour by controller.use24Hour.collectAsState()
+    val timePattern = remember(settings.clockFormat, use24Hour) { settings.clockFormat(use24Hour) }
     var now by remember { mutableStateOf(ZonedDateTime.now()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -811,7 +815,7 @@ private fun ClockOverlay(
         }
         Spacer(Modifier.height(gap))
         BasicText(
-            FrameFormat.format(now, settings.clockFormat, settings.locale),
+            FrameFormat.format(now, timePattern, settings.locale),
             style = frameTextStyle(
                 m, m.clockDp(m.clockTime.first), m.clockDp(m.clockTime.second),
                 FontWeight.Bold, accent, shadowLg(m),
