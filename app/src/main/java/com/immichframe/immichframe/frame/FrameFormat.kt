@@ -41,9 +41,8 @@ class FrameSettings(dto: ClientSettingsDto, local: LocalVisibility = LocalVisibi
     val showWeather = shown && local.weather
     val clockFormat = dto.clockFormat?.takeIf { it.isNotBlank() } ?: "HH:mm:ss"
 
-    /** [clockFormat] as the device wants it: turned to 12-hour unless Android uses 24-hour time. */
-    fun clockFormat(use24Hour: Boolean): String =
-        if (use24Hour) clockFormat else FrameFormat.to12Hour(clockFormat)
+    /** [clockFormat] in the device's 12/24-hour time (Android's "Use 24-hour format"). */
+    fun clockFormat(use24Hour: Boolean): String = FrameFormat.withHourCycle(clockFormat, use24Hour)
     val clockDateFormat = dto.clockDateFormat?.takeIf { it.isNotBlank() } ?: "eee, MMM d"
     val showProgressBar = shown && (dto.showProgressBar ?: false)
     val showPhotoDate = shown && local.photoDate && (dto.showPhotoDate ?: true)
@@ -169,13 +168,15 @@ object FrameFormat {
     private val formatterCache = HashMap<Pair<String, Locale>, DateFnsFormatter>()
 
     /**
-     * Turns a 24-hour date-fns pattern into a 12-hour one, for a device set to 12-hour time:
-     * "HH:mm" becomes "h:mm a". Hours (H, k) become h and an am/pm marker is added unless the
-     * pattern has one. Quoted text is left alone; patterns without 24-hour fields come back as-is.
+     * Makes a date-fns time pattern follow the device's 12/24-hour setting, whatever the server
+     * used. 12-hour: hours become h (no leading zero) and an am/pm marker is added if missing,
+     * so "HH:mm" and "hh:mm" both show "7:21 PM". 24-hour: hours become HH and am/pm markers
+     * are dropped, so "h:mm a" shows "19:21". Quoted text is left alone; patterns without hours
+     * come back as-is.
      */
-    fun to12Hour(pattern: String): String {
+    fun withHourCycle(pattern: String, use24Hour: Boolean): String {
         val out = StringBuilder()
-        var changed = false
+        var hasHour = false
         var hasMarker = false
         var i = 0
         while (i < pattern.length) {
@@ -198,17 +199,24 @@ object FrameFormat {
             var j = i
             while (j < pattern.length && pattern[j] == c) j++
             when (c) {
-                'H', 'k' -> {
-                    out.append('h'); changed = true
+                'H', 'k', 'h', 'K' -> {
+                    out.append(if (use24Hour) "HH" else "h"); hasHour = true
                 }
                 'a', 'b', 'B' -> {
-                    out.append(pattern, i, j); hasMarker = true
+                    hasMarker = true
+                    // Drop the marker (and the space before it) for 24-hour time
+                    if (use24Hour) {
+                        while (out.isNotEmpty() && out.last() == ' ') out.setLength(out.length - 1)
+                    } else {
+                        out.append(pattern, i, j)
+                    }
                 }
                 else -> out.append(pattern, i, j)
             }
             i = j
         }
-        if (!changed) return pattern
+        if (!hasHour) return pattern
+        if (use24Hour) return out.toString().trim()
         if (!hasMarker) out.append(" a")
         return out.toString()
     }

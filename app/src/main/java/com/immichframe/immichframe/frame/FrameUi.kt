@@ -828,7 +828,12 @@ private fun ClockOverlay(
                 m, m.clockDp(m.clockWeather.first), m.clockDp(m.clockWeather.second),
                 FontWeight.SemiBold, accent, shadowSm(m),
             )
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // Centered like the date, time and description above and below it
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val builtIn = weatherIconRes(w.iconId)
                 if (builtIn != null) {
                     // Crisp vector icon in the text color, with the same soft shadow as the text
