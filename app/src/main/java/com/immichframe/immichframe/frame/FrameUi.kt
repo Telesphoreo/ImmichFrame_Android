@@ -293,7 +293,7 @@ private fun appointmentsAtTop(appointments: List<AppointmentDto>, widthDp: Float
 private fun OfflineBadge(visible: Boolean, modifier: Modifier) {
     AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut(), modifier = modifier) {
         BasicText(
-            "Offline · showing saved photos",
+            "Offline, showing saved photos",
             style = TextStyle(
                 color = Color.White.copy(alpha = 0.75f), fontFamily = Overpass,
                 fontWeight = FontWeight.Normal, fontSize = 13.sp,

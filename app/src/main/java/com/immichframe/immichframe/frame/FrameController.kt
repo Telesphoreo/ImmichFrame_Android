@@ -23,11 +23,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -157,8 +159,11 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val api = FrameApi(config.serverUrl, config.authSecret, config.clientId)
     private val offline = OfflineCache(context, config.serverUrl)
-    /** Wakes any retry wait early, e.g. when the network comes back. */
-    private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    /**
+     * Wakes every retry wait early, e.g. when the network comes back. A counter rather than a
+     * channel so that all waiting loops (slides, settings, weather, calendar) see each wake.
+     */
+    private val wake = MutableStateFlow(0)
 
     private val _settings = MutableStateFlow<FrameSettings?>(null)
     val settings: StateFlow<FrameSettings?> = _settings.asStateFlow()
@@ -207,12 +212,13 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
 
     /** The network is back: stop waiting and retry the server right away. */
     fun onNetworkAvailable() {
-        wake.trySend(Unit)
+        wake.update { it + 1 }
     }
 
     /** Waits [ms], or less if [onNetworkAvailable] fires first. */
     private suspend fun waitOrWake(ms: Long) {
-        withTimeoutOrNull(ms) { wake.receive() }
+        val seen = wake.value
+        withTimeoutOrNull(ms) { wake.first { it != seen } }
     }
 
     fun stop() {
@@ -293,21 +299,47 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
         scope.launch {
             while (isActive) {
                 waitOrWake(if (_status.value == FrameStatus.Offline) 60_000 else 30 * 60_000L)
-                try {
-                    val dto = api.service.config(config.clientId)
-                    withContext(Dispatchers.IO) { offline.saveSettings(dto) }
-                    val fresh = FrameSettings(dto, config.visibility)
-                    val current = _settings.value
-                    if (current == null || current.signature != fresh.signature) {
-                        _settings.value = fresh
-                        startWeather(fresh)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
+                refreshSettings()
+            }
+        }
+    }
+
+    /** Fetches the server's settings and applies any change. False if the server can't be reached. */
+    private suspend fun refreshSettings(): Boolean {
+        return try {
+            val dto = api.service.config(config.clientId)
+            withContext(Dispatchers.IO) { offline.saveSettings(dto) }
+            val fresh = FrameSettings(dto, config.visibility)
+            val current = _settings.value
+            if (current == null || current.signature != fresh.signature) {
+                _settings.value = fresh
+                startWeather(fresh)
+            }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Shows a saved photo for its interval while checking the server in the background. Once the
+     * server answers, the offline badge clears straight away instead of staying up until the
+     * next slide (e.g. after a boot, when Wi-Fi connects a few seconds after the frame starts).
+     */
+    private suspend fun awaitOfflineInterval(settings: FrameSettings) = coroutineScope {
+        val probe = launch {
+            while (isActive) {
+                waitOrWake(OFFLINE_PROBE_MS)
+                if (refreshSettings()) {
+                    _status.value = FrameStatus.Ready
+                    break
                 }
             }
         }
+        awaitInterval(settings)
+        probe.cancel()
     }
 
     private fun startWeather(settings: FrameSettings) {
@@ -392,7 +424,7 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
                 if (saved != null) {
                     _status.value = FrameStatus.Offline
                     show(saved)
-                    awaitInterval(settings)
+                    awaitOfflineInterval(settings)
                     continue
                 }
                 if (failures >= 5) {
@@ -807,6 +839,8 @@ class FrameController(private val context: Context, val config: LocalFrameConfig
     companion object {
         private const val TAG = "FrameController"
         private const val VIDEO_STALL_MS = 20_000L
+        /** How often an offline frame checks whether the server is back. */
+        private const val OFFLINE_PROBE_MS = 10_000L
         private val QUARTER_TURN_ORIENTATIONS = setOf(
             ExifInterface.ORIENTATION_TRANSPOSE, ExifInterface.ORIENTATION_ROTATE_90,
             ExifInterface.ORIENTATION_TRANSVERSE, ExifInterface.ORIENTATION_ROTATE_270,

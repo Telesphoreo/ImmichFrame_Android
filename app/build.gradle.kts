@@ -31,7 +31,7 @@ android {
 
     defaultConfig {
         applicationId = "com.immichframe.immichframe"
-        minSdk = 23
+        minSdk = 33
         targetSdk = 37
         // CI sets VERSION_CODE from its run number, so every build is newer than the last and
         // the in-app updater can compare releases (tagged build-<versionCode>) by number.
@@ -57,8 +57,6 @@ android {
         }
     }
     compileOptions {
-        // java.time (for the web client's date formats) on Android 6
-        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -73,13 +71,7 @@ kotlin {
 }
 
 dependencies {
-    coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(libs.androidx.core.ktx)
-    // Pinned for minSdk 23: newer emoji2 (pulled in by appcompat) requires API 24
-    constraints {
-        implementation(libs.androidx.emoji2) { version { strictly(libs.versions.emoji2.get()) } }
-        implementation(libs.androidx.emoji2.views.helper) { version { strictly(libs.versions.emoji2.get()) } }
-    }
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))

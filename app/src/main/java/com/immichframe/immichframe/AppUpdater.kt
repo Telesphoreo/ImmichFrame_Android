@@ -5,8 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
-import android.os.Build
 import android.util.Log
+import androidx.core.content.IntentCompat
 import androidx.preference.PreferenceManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,9 +23,8 @@ import java.util.concurrent.TimeUnit
  * Android only accepts an update signed with the same key as the installed app, so a release
  * can't replace the app with anything that wasn't built by this project's CI.
  *
- * On Android 12+ the install needs no tap once this app is its own installer of record (true
- * after its first self-update, or when installed with `adb install -i <package>`). Before
- * Android 12, Android always shows an "Install" confirmation that someone has to tap.
+ * The install needs no tap once this app is its own installer of record (true after its first
+ * self-update, or when installed with `adb install -i <package>`).
  */
 object AppUpdater {
     private const val TAG = "AppUpdater"
@@ -85,9 +84,7 @@ object AppUpdater {
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 .apply {
                     setAppPackageName(context.packageName)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-                    }
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 }
             val sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
@@ -98,8 +95,7 @@ object AppUpdater {
                 val status = PendingIntent.getBroadcast(
                     context, sessionId,
                     Intent(context, UpdateStatusReceiver::class.java).setAction(ACTION_INSTALL_STATUS),
-                    PendingIntent.FLAG_UPDATE_CURRENT or
-                            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 )
                 Log.i(TAG, "Installing build ${release.versionCode} (running ${currentVersion})")
                 session.commit(status.intentSender)
@@ -124,9 +120,9 @@ object AppUpdater {
         override fun onReceive(context: Context, intent: Intent) {
             when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                    // Android < 12, or not yet the installer of record: someone taps "Install"
-                    @Suppress("DEPRECATION")
-                    val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
+                    // Not yet the installer of record: someone taps "Install"
+                    val confirm = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
+                        ?: return
                     try {
                         context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     } catch (e: Exception) {
